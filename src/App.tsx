@@ -14,7 +14,7 @@ import {
   RESURRECTION_LIMIT, RESURRECTION_TYPES, RULESET_VERSION,
   opposite, pieceAt, remainingResurrections, sameSquare, squareName,
   type Action, type Color, type DragonAction, type DragonFireTiming, type DrawReason,
-  type GameState, type MoveAction, type Piece, type PieceType, type Square,
+  type GameState, type MoveAction, type Piece, type PieceType, type Square, type TurnRecord,
 } from './engine/model'
 
 const colorNames = { white: 'White', black: 'Black' }
@@ -41,7 +41,10 @@ const nameOf = (value: string) => value[0].toUpperCase() + value.slice(1)
 const modeNames = {
   local: 'Two players', white: 'Play White vs bot', black: 'Play Black vs bot', 'self-play': 'Bot vs bot',
 } as const
-const botTimeOptions = [500, 1000, 1500, 2500, 5000, 10000, 15000, 30000] as const
+const modeShortLabels = {
+  local: '2P', white: 'White vs AI', black: 'Black vs AI', 'self-play': 'AI vs AI',
+} as const
+const botTimeOptions = [500, 1000, 1200, 1500, 2500, 5000, 10000, 15000, 30000] as const
 function formatTimeOption(ms: number) {
   return ms >= 1000 ? `${ms / 1000} s` : `${ms} ms`
 }
@@ -62,7 +65,7 @@ function rewindIndex(session: Session, mode: MatchMode) {
   return -1
 }
 
-function Icon({ name }: { name: 'undo' | 'restart' | 'book' | 'close' | 'brand' | 'sun' | 'moon' }) {
+function Icon({ name }: { name: 'undo' | 'restart' | 'book' | 'close' | 'brand' | 'sun' | 'moon' | 'spark' | 'pause' | 'play' }) {
   const paths = {
     undo: 'M9 14 4 9l5-5M4 9h9a6 6 0 0 1 0 12h-2',
     restart: 'M3 11a9 9 0 1 1 2.4 7M3 4v7h7',
@@ -71,12 +74,15 @@ function Icon({ name }: { name: 'undo' | 'restart' | 'book' | 'close' | 'brand' 
     brand: 'M12 2.5 20 6v5.5c0 4.8-3 8-8 10-5-2-8-5.2-8-10V6l8-3.5Zm-3 11.3h6m-6.8-2L9 8l3 2 3-2 .8 3.8',
     sun: 'M12 4V2m0 20v-2M4.93 4.93 3.51 3.51m16.98 16.98-1.42-1.42M4 12H2m20 0h-2M4.93 19.07l-1.42 1.42M20.49 3.51l-1.42 1.42M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z',
     moon: 'M20.35 15.35A9 9 0 0 1 8.65 3.65a9 9 0 1 0 11.7 11.7Z',
+    spark: 'm12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z',
+    pause: 'M9 6v12m6-12v12',
+    play: 'm8 6 10 6-10 6V6Z',
   }
-  return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65"
+  return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>
 }
 
-function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+function Dialog({ title, wide = false, onClose, children }: { title: string; wide?: boolean; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   const opener = useRef<HTMLElement | null>(null)
   const id = useId()
@@ -100,29 +106,84 @@ function Dialog({ title, onClose, children }: { title: string; onClose: () => vo
     opener.current?.focus()
     onClose()
   }
-  return <dialog ref={ref} aria-labelledby={id} className="dialog"
+  return <dialog ref={ref} aria-labelledby={id} className={`dialog${wide ? ' dialog-wide' : ''}`}
+    onClick={event => { if (event.target === ref.current) dismiss() }}
     onCancel={event => { event.preventDefault(); dismiss() }}>
-    <div className="dialog-heading">
-      <h2 id={id}>{title}</h2>
-      <button type="button" className="icon-button" aria-label="Close dialog" onClick={dismiss}><Icon name="close" /></button>
+    <div className="dialog-frame">
+      <div className="dialog-heading">
+        <h2 id={id}>{title}</h2>
+        <button type="button" className="icon-button" aria-label="Close dialog" onClick={dismiss}><Icon name="close" /></button>
+      </div>
+      <div className="dialog-body">
+        {children}
+      </div>
     </div>
-    {children}
   </dialog>
 }
 
 function Rules() {
   return <div className="rules-copy">
-    <p>Share a board with a second player, choose a side against the bot, or watch two bots play. White moves first. Checkmate wins. Ruleset {RULESET_VERSION}.</p>
-    <h3>Dragon</h3>
-    <p>Jump like a Knight. Fire before or after the jump ignites a four-square cone facing the opposing side. It lasts through your turn and your opponent’s response. At expiration it destroys enemy pieces still on affected squares. A King is threatened by active hostile fire and is never destroyed by it.</p>
-    <h3>Necromancer</h3>
-    <p>Move like a King or spend the turn returning one ally to its empty original square. Each side can revive up to three Pawns and one of each other non-King type. A promoted Pawn returns as a Pawn and spends Pawn quota. You need a living Necromancer to revive an ally.</p>
-    <h3>Shielder</h3>
-    <p>Slide up to three squares in a straight line. A Shielder resists direct captures from the front on its own file. Any Shielder inside a new fire cone cancels the entire attack, regardless of side. Shielders are immune to already active fire, which stays in place.</p>
-    <h3>Pawns and castling</h3>
-    <p>Pawns start on ranks 3 and 10, retain the usual first double step and en passant, and promote to Queen, Rook, Bishop or Knight. Castle from G to I or E with the original Rook when the path is empty and the King is safe.</p>
-    <h3>Draws</h3>
-    <p>Stalemate, bare Kings, fivefold repetition and 75 moves per side without progress end the game automatically. Claim a draw after threefold repetition or 50 such moves. Two local players can also agree to a draw together. Pawn moves, captures and resurrections reset the move count.</p>
+    <p className="guide-lead">
+      Share a board locally, challenge the tactical AI engine, or watch two AIs play. White moves first and checkmate wins. <span>Ruleset {RULESET_VERSION}</span>.
+    </p>
+
+    <div className="guide-units">
+      <article className="guide-card">
+        <div className="guide-card-head">
+          <span className="guide-glyph"><PieceGlyph type="dragon" color="white" /></span>
+          <div>
+            <h3>Dragon</h3>
+            <span className="guide-tag">Knight leap · Fire cone</span>
+          </div>
+        </div>
+        <ul>
+          <li>Jumps like a Knight and may ignite a 4-square cone facing the enemy side (<strong>Move only</strong>, <strong>Fire first</strong>, or <strong>Fire after</strong>).</li>
+          <li>Fire persists through your turn and your opponent’s response, then destroys enemy pieces still inside on expiration.</li>
+          <li>Hostile active fire puts a King in check, though fire never destroys a King.</li>
+        </ul>
+      </article>
+
+      <article className="guide-card">
+        <div className="guide-card-head">
+          <span className="guide-glyph"><PieceGlyph type="necromancer" color="black" /></span>
+          <div>
+            <h3>Necromancer</h3>
+            <span className="guide-tag">King step · Resurrection</span>
+          </div>
+        </div>
+        <ul>
+          <li>Moves 1 square in any direction, or spends the turn returning one captured ally to its empty starting square.</li>
+          <li>Each side may revive up to <strong>3 Pawns</strong> and <strong>1</strong> of each other non-King piece; promoted Pawns return as Pawns.</li>
+          <li>Requires at least one living Necromancer on the board.</li>
+        </ul>
+      </article>
+
+      <article className="guide-card">
+        <div className="guide-card-head">
+          <span className="guide-glyph"><PieceGlyph type="shielder" color="white" /></span>
+          <div>
+            <h3>Shielder</h3>
+            <span className="guide-tag">1–3 line slide · Ward</span>
+          </div>
+        </div>
+        <ul>
+          <li>Slides 1 to 3 squares orthogonally along a rank or file.</li>
+          <li>Resists direct captures from the square directly ahead along its frontal file.</li>
+          <li>Any Shielder inside a newly ignited fire cone cancels the entire attack; Shielders are immune to already active fire.</li>
+        </ul>
+      </article>
+    </div>
+
+    <div className="guide-grid">
+      <section className="guide-note">
+        <h3>Pawns &amp; Castling</h3>
+        <p>Pawns start on ranks 3 and 10, keep their first double step and en passant, and promote to Queen, Rook, Bishop, or Knight. Castle from file G to I or E with an unmoved Rook along a clear, safe path.</p>
+      </section>
+      <section className="guide-note">
+        <h3>Draws &amp; Progress</h3>
+        <p>Stalemate, bare Kings, fivefold repetition, and 75 moves without progress end automatically. Claim a draw on threefold repetition or 50 moves, or agree mutually in 2P. Pawn moves, captures, and revivals reset the clock.</p>
+      </section>
+    </div>
   </div>
 }
 
@@ -130,19 +191,22 @@ function Graveyard({ game, color, highlightRevivable = false }: { game: GameStat
   const ids = game.graveyard[color]
   const necromancers = livingNecromancers(game, color).length
   return <div className="graveyard">
-    <div className="graveyard-label"><span>{colorNames[color]}</span><span className="count">{ids.length}</span></div>
-    <p className="graveyard-necromancers">{necromancers
-      ? `${necromancers} living Necromancer${necromancers === 1 ? '' : 's'}`
-      : 'No living Necromancer'}</p>
+    <div className="graveyard-label">
+      <span>{colorNames[color]}</span>
+      <span className="graveyard-meta">
+        <span className="graveyard-necro" title={`${necromancers} living Necromancer${necromancers === 1 ? '' : 's'}`}>N:{necromancers}</span>
+        <span className="count">{ids.length}</span>
+      </span>
+    </div>
     {ids.length ? <ul className="captured-pieces">{ids.map(id => {
       const piece = game.pieces[id]
       const canRevive = highlightRevivable && resurrectionBlock(game, piece) === null
       const title = `${colorNames[color]} ${nameOf(piece.type)} · ${squareName(piece.spawnSquare)}`
       return <li key={id} title={title} aria-label={title} className={canRevive ? 'revivable-ready' : undefined}>
         <span className="captured-glyph"><PieceGlyph type={piece.type} color={color} /></span>
-        <span>{squareName(piece.spawnSquare)}</span>
+        <span className="mono">{squareName(piece.spawnSquare)}</span>
       </li>
-    })}</ul> : <p className="empty-state">No pieces captured.</p>}
+    })}</ul> : <p className="empty-state graveyard-empty">None</p>}
   </div>
 }
 
@@ -188,37 +252,90 @@ function PreviewDetails({ game, preview }: { game: GameState; preview: FirePrevi
         : canceled ? 'unaffected'
         : cell.effect === 'ally' ? 'immune'
         : cell.effect === 'king' ? 'in check once ignited' : 'exposed to fire'
-      return <li key={cell.pieceId}>{squareName(cell.square)} · {colorNames[piece.color]} {nameOf(piece.type)} ({effect})</li>
+      return <li key={cell.pieceId}><span className="mono">{squareName(cell.square)}</span> · {colorNames[piece.color]} {nameOf(piece.type)} ({effect})</li>
     })}</ul>}
   </div>
 }
 
-function Outcome({ game }: { game: GameState }) {
-  const status = game.status
-  const player = colorNames[game.currentPlayer]
-  const color = status.kind === 'checkmate' ? status.winner : game.currentPlayer
-  const heading = status.kind === 'checkmate' ? `${colorNames[status.winner]} wins`
-    : status.kind === 'draw' ? 'Draw' : `${player} to move`
-  const detail = status.kind === 'checkmate' ? 'Checkmate'
-    : status.kind === 'draw' ? drawNames[status.reason]
-    : status.inCheck ? `${player} is in check` : `Turn ${game.fullMoveNumber}`
-  return <div className="outcome" aria-live="polite" aria-atomic="true">
-    <div className={`turn-avatar avatar-${color}`}><PieceGlyph type="king" color={color} /></div>
-    <div><h2>{heading}</h2><p className={status.kind === 'active' && status.inCheck ? 'check-text' : ''}>{detail}</p></div>
-  </div>
+interface PairedTurn {
+  fullMoveNumber: number
+  white?: { turn: TurnRecord; plyIndex: number }
+  black?: { turn: TurnRecord; plyIndex: number }
+}
+
+const promotionLetters = { queen: 'Q', rook: 'R', bishop: 'B', knight: 'N' } as const
+
+function formatChronicleMove(game: GameState, turn: TurnRecord) {
+  const { action } = turn
+  const coord = action.kind === 'resurrect'
+    ? (turn.from ? `${squareName(turn.from)} · ${squareName(turn.to)}` : squareName(turn.to))
+    : (turn.from ? `${squareName(turn.from)} → ${squareName(turn.to)}` : squareName(turn.to))
+
+  const tags: string[] = []
+  if (action.kind === 'castle') {
+    tags.push(action.side === 'kingSide' ? 'O-O' : 'O-O-O')
+  } else if (action.kind === 'resurrect') {
+    tags.push(`+ ${nameOf(game.pieces[action.revivedPieceId].baseType)}`)
+  } else if (action.kind === 'move' && action.promotion) {
+    tags.push(`=${promotionLetters[action.promotion]}`)
+  } else if (action.kind === 'dragon' && action.fireTiming !== 'none') {
+    if (turn.fire.canceledBy.length > 0) tags.push('🔥 warded')
+    else if (turn.fire.created.length > 0) tags.push(`🔥 ${action.fireTiming === 'before' ? 'pre' : 'post'}`)
+    else tags.push('🔥 —')
+  }
+
+  const normalCaptures = turn.capturedIds.filter(id => !turn.fire.captures.some(victim => victim.pieceId === id))
+  for (const id of normalCaptures) {
+    tags.push(`× ${nameOf(game.pieces[id].type)}`)
+  }
+  if (turn.fire.captures.length > 0) {
+    tags.push(`🔥× ${turn.fire.captures.map(({ pieceId }) => nameOf(game.pieces[pieceId].type)).join(', ')}`)
+  }
+
+  return { coord, tags }
 }
 
 function History({ game }: { game: GameState }) {
+  const pairs = useMemo(() => {
+    const grouped: PairedTurn[] = []
+    game.moveHistory.forEach((turn, plyIndex) => {
+      const last = grouped.at(-1)
+      if (turn.color === 'white' || !last || last.fullMoveNumber !== turn.fullMoveNumber || last.black) {
+        grouped.push({
+          fullMoveNumber: turn.fullMoveNumber,
+          [turn.color]: { turn, plyIndex },
+        })
+      } else {
+        last.black = { turn, plyIndex }
+      }
+    })
+    return grouped.reverse()
+  }, [game.moveHistory])
+  const latestPly = game.moveHistory.length - 1
+
   return <section className="panel history-panel" aria-labelledby="history-title">
-    <div className="section-heading"><h2 id="history-title">Move history</h2><span className="count">{game.moveHistory.length}</span></div>
-    {game.moveHistory.length
-      ? <ol className="history-list" reversed>{[...game.moveHistory].reverse().map(turn =>
-        <li key={`${turn.fullMoveNumber}-${turn.color}`}>
-          <span className="history-glyph"><PieceGlyph type={turn.pieceType} color={turn.color} /></span>
-          <span className="history-text"><span className="history-player">{turn.fullMoveNumber}. {colorNames[turn.color]}</span>
-            <span>{turn.description.slice(turn.description.indexOf(': ') + 2)}</span></span>
-        </li>)}</ol>
-      : <p className="empty-state">Moves will appear here.</p>}
+    <div className="section-heading">
+      <h2 id="history-title">Move chronicle</h2>
+      <span className="count">{game.moveHistory.length}</span>
+    </div>
+    {pairs.length
+      ? <ol className="history-list" reversed>
+        {pairs.map(pair => <li key={`${pair.fullMoveNumber}-${pair.white?.plyIndex ?? pair.black?.plyIndex}`} className="history-pair">
+          <span className="history-num">{pair.fullMoveNumber}.</span>
+          {[pair.white, pair.black].map((entry, idx) => {
+            if (!entry) return <div key={`empty-${idx}`} className="history-ply is-empty" aria-hidden="true">—</div>
+            const { coord, tags } = formatChronicleMove(game, entry.turn)
+            return <div key={entry.plyIndex} className={`history-ply${entry.plyIndex === latestPly ? ' is-latest' : ''}`}>
+              <span className="history-glyph"><PieceGlyph type={entry.turn.pieceType} color={entry.turn.color} /></span>
+              <span className="history-move" title={entry.turn.description} aria-label={entry.turn.description}>
+                <span className="history-coord">{coord}</span>
+                {tags.length > 0 && <span className="history-meta">{tags.map((tag, tagIdx) => <span key={tagIdx}>{tag}</span>)}</span>}
+              </span>
+            </div>
+          })}
+        </li>)}
+      </ol>
+      : <p className="empty-state">No moves played yet.</p>}
   </section>
 }
 
@@ -258,6 +375,8 @@ export function App() {
   })
   useEffect(() => {
     document.documentElement.dataset.theme = theme
+    const meta = document.querySelector('meta[name="theme-color"]')
+    meta?.setAttribute('content', theme === 'dark' ? '#0d0a11' : '#f3ece1')
     try {
       localStorage.setItem('chess12-theme', theme)
     } catch {
@@ -266,6 +385,7 @@ export function App() {
   }, [theme])
 
   const [session, setSession] = useState(() => createSession())
+  const [matchSeq, setMatchSeq] = useState(0)
   const [mode, setMode] = useState<MatchMode>('local')
   const [whiteDifficulty, setWhiteDifficulty] = useState<BotDifficulty>('max')
   const [blackDifficulty, setBlackDifficulty] = useState<BotDifficulty>('max')
@@ -393,6 +513,7 @@ export function App() {
   function startMatch(nextMode = mode, { autoPlay = false } = {}) {
     bot.reset()
     hintCtrl.clearHint()
+    setMatchSeq(prev => prev + 1)
     setMode(nextMode)
     setSelfPlayPaused(nextMode === 'self-play' && !autoPlay)
     setSession(createSession())
@@ -415,6 +536,7 @@ export function App() {
     if (!canUndo) return
     bot.reset()
     hintCtrl.clearHint()
+    setMatchSeq(prev => prev + 1)
     if (selfPlay) setSelfPlayPaused(true)
     setSession(previous => {
       const index = rewindIndex(previous, mode)
@@ -473,140 +595,194 @@ export function App() {
 
   const player = colorNames[game.currentPlayer]
   const active = (color: Color) => ready && game.currentPlayer === color
-  const seat = (color: Color) => <div className={`board-seat seat-${color}`}>
-    <span className={`seat-token token-${color}`} /><span>{colorNames[color]}</span>
-    {(selfPlay || human) && <span className="seat-role">{color === human ? 'You' : 'Bot'}</span>}
-    {active(color) && <span className="seat-active">To move</span>}
-  </div>
+  const hasTelemetry = Boolean(bot.display || (hintCtrl.hint && hintCtrl.hint.position === game))
+
+  const seat = (color: Color) => {
+    const necros = livingNecromancers(game, color).length
+    const diff = color === 'white' ? whiteDifficulty : blackDifficulty
+    const roleLabel = selfPlay || human
+      ? color === human
+        ? 'You'
+        : `Bot · ${BOT_PROFILES[diff].label.split(' · ')[0]}`
+      : null
+    const isTurn = active(color)
+    const status = game.status
+
+    let statusPill: ReactNode = null
+    if (status.kind === 'checkmate') {
+      statusPill = status.winner === color
+        ? <span className="seat-pill seat-win">Checkmate · Winner</span>
+        : <span className="seat-pill seat-check">Checkmated</span>
+    } else if (status.kind === 'draw') {
+      statusPill = color === game.currentPlayer
+        ? <span className="seat-pill seat-draw">Draw · {drawNames[status.reason]}</span>
+        : <span className="seat-pill seat-draw">Draw</span>
+    } else if (isTurn) {
+      statusPill = status.inCheck
+        ? <span className="seat-pill seat-check">In check · Turn {game.fullMoveNumber}</span>
+        : <span className="seat-pill seat-active">To move · Turn {game.fullMoveNumber}</span>
+    }
+
+    return <div className={`board-seat seat-${color}${isTurn ? ' is-turn' : ''}`}>
+      <div className="seat-identity">
+        <span className={`seat-token token-${color}`} />
+        <span className="seat-name">{colorNames[color]}</span>
+        {roleLabel && <span className="seat-role">{roleLabel}</span>}
+        <span className="seat-necro" title={`${necros} living Necromancer${necros === 1 ? '' : 's'}`}>
+          Necro {necros}
+        </span>
+      </div>
+      <div className="seat-status" aria-live={isTurn || status.kind !== 'active' ? 'polite' : undefined}>
+        {statusPill}
+      </div>
+    </div>
+  }
 
   return <>
     <header className="topbar"><div className="topbar-inner">
-      <div className="brand"><span className="brand-mark"><Icon name="brand" /></span><h1>12×12 Chess</h1></div>
+      <div className="brand">
+        <span className="brand-mark"><Icon name="brand" /></span>
+        <div className="brand-copy">
+          <h1>12×12 Chess</h1>
+          <span className="brand-version">Ruleset {RULESET_VERSION}</span>
+        </div>
+      </div>
       <div className="topbar-actions">
         <button type="button" className="control-button theme-button"
           onClick={() => setTheme(prev => prev === 'dark' ? 'light' : 'dark')}
-          aria-label={theme === 'dark' ? 'Switch to Light Parchment theme' : 'Switch to Dark Royal Fantasy theme'}>
+          aria-label={theme === 'dark' ? 'Switch to Vellum Folio light theme' : 'Switch to Obsidian Chamber dark theme'}>
           <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
           <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
         </button>
-        <button type="button" className="control-button rules-button" onClick={() => openDialog('rules')}><Icon name="book" /> How to play</button>
+        <button type="button" className="control-button rules-button" onClick={() => openDialog('rules')}>
+          <Icon name="book" /><span>How to play</span>
+        </button>
       </div>
     </div></header>
 
     <main className="game-layout">
-      <section className="board-area" aria-label="Game board" aria-disabled={!playerTurn || undefined}>
-        {seat('black')}
-        <Board game={game} selected={selected?.currentSquare} destinations={destinations}
-          preview={preview} axis={axis} pending={pending?.destination} hintSquares={hintSquares} onSquare={clickSquare} onHover={setHover} />
-        {seat('white')}
-        {game.fireState.effects.length > 0 && <p className="board-fire-legend">
-          W / B marks fire owner. The number is turns remaining. ! marks danger.
-        </p>}
-        <FireNotice game={game} />
-      </section>
+      <section className="board-stage" aria-label="Chessboard stage">
+        <div className="board-area" aria-label="Game board" aria-disabled={!playerTurn || undefined}>
+          {seat('black')}
+          <Board game={game} selected={selected?.currentSquare} destinations={destinations}
+            preview={preview} axis={axis} pending={pending?.destination} hintSquares={hintSquares} onSquare={clickSquare} onHover={setHover} />
+          {seat('white')}
+        </div>
 
-      <aside className="match-column" aria-label="Match and captured pieces">
-        <section className="panel match-panel">
-          <label className="match-mode">
-            <span className="eyebrow">Match mode</span>
-            <select value={mode} onChange={event => changeMode(event.currentTarget.value as MatchMode)}>
-              {Object.entries(modeNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
-          {mode !== 'local' && !selfPlay && <label className="match-mode bot-time">
-            <span className="eyebrow">AI difficulty</span>
-            <select value={botColor === 'white' ? whiteDifficulty : blackDifficulty} onChange={event => {
-              const nextDiff = event.currentTarget.value as BotDifficulty
-              if (botColor === 'white') setWhiteDifficulty(nextDiff)
-              else setBlackDifficulty(nextDiff)
-              setBotTime(BOT_PROFILES[nextDiff].defaultTimeMs)
-            }}>
-              {UI_DIFFICULTIES.map(diff => <option key={diff} value={diff}>{BOT_PROFILES[diff].label}</option>)}
-            </select>
-          </label>}
-          {selfPlay && <>
-            <label className="match-mode bot-time">
-              <span className="eyebrow">White AI</span>
-              <select value={whiteDifficulty} onChange={event => setWhiteDifficulty(event.currentTarget.value as BotDifficulty)}>
-                {UI_DIFFICULTIES.map(diff => <option key={diff} value={diff}>{BOT_PROFILES[diff].label}</option>)}
-              </select>
-            </label>
-            <label className="match-mode bot-time">
-              <span className="eyebrow">Black AI</span>
-              <select value={blackDifficulty} onChange={event => setBlackDifficulty(event.currentTarget.value as BotDifficulty)}>
-                {UI_DIFFICULTIES.map(diff => <option key={diff} value={diff}>{BOT_PROFILES[diff].label}</option>)}
-              </select>
-            </label>
-          </>}
-          {mode !== 'local' && <label className="match-mode bot-time">
-            <span className="eyebrow">AI time per move</span>
-            <select value={botTime} onChange={event => {
-              bot.pause()
-              setBotTime(Number(event.currentTarget.value))
-            }}>
-              {botTimeOptions.map(time => <option key={time} value={time}>{formatTimeOption(time)}</option>)}
-            </select>
-          </label>}
-          {mode !== 'local' && <div className="bot-toggles">
-            {human && <label className="bot-toggle">
-              <input type="checkbox" checked={ponderEnabled} onChange={event => setPonderEnabled(event.currentTarget.checked)} />
-              <span>Ponder on my turn</span>
-            </label>}
-            <label className="bot-toggle">
-              <input type="checkbox" checked={showPvHint} onChange={event => setShowPvHint(event.currentTarget.checked)} />
-              <span>Highlight AI hint</span>
-            </label>
-          </div>}
-          <Outcome game={game} />
-          <div className="match-controls">
-            <button type="button" className="control-button" disabled={!canUndo} onClick={undoTurn}>
-              <Icon name="undo" /> Undo
+        <div className="board-dock" role="toolbar" aria-label="Match actions">
+          <div className="dock-actions">
+            <button type="button" className="control-button dock-btn" disabled={!canUndo} onClick={undoTurn}>
+              <Icon name="undo" /><span>Undo</span>
             </button>
-            <button type="button" className="control-button" onClick={() => openDialog('restart')}><Icon name="restart" /> Restart</button>
-          </div>
-          {playerTurn && <div className="hint-controls">
-            <button type="button" className="control-button hint-button"
+            <button type="button" className="control-button dock-btn" onClick={() => openDialog('restart')}>
+              <Icon name="restart" /><span>Restart</span>
+            </button>
+            {playerTurn && <button type="button" className="control-button dock-btn dock-hint"
               onClick={() => hintCtrl.requestHint(game, Math.max(botTime, 1500), activeDifficulty)}>
-              {hintCtrl.hint?.status === 'thinking' ? 'Analyzing…' : 'AI Hint / Analyze'}
-            </button>
-          </div>}
-          {playerTurn && (!human || claims.length > 0) && <div className="draw-controls">
+              <Icon name="spark" /><span>{hintCtrl.hint?.status === 'thinking' ? 'Analyzing…' : 'AI Hint'}</span>
+            </button>}
+            {selfPlay && ready && <button type="button" className="control-button dock-btn dock-pause" onClick={toggleSelfPlay}>
+              <Icon name={selfPlayPaused ? 'play' : 'pause'} /><span>{selfPlayPaused ? 'Resume' : 'Pause'}</span>
+            </button>}
+          </div>
+          {playerTurn && (!human || claims.length > 0) && <div className="dock-draws">
             {!human && <button type="button" className="text-button" onClick={() => openDialog('draw')}>Agree to draw</button>}
             {claims.map(reason =>
               <button key={reason} type="button" className="text-button claim-button" onClick={() => commit(claimDraw(game, reason))}>
                 Claim draw · {drawNames[reason]}
               </button>)}
           </div>}
-          {selfPlay && ready && <div className="self-play-controls">
-            <button type="button" className="control-button" onClick={toggleSelfPlay}>
-              {selfPlayPaused ? 'Resume' : 'Pause'}
-            </button>
-          </div>}
-          {(bot.display || (hintCtrl.hint && hintCtrl.hint.position === game)) && (
-            <BotPanel
-              display={bot.display}
-              ponder={bot.ponderDisplay}
-              hint={hintCtrl.hint?.position === game ? hintCtrl.hint : null}
-              onRetry={bot.retry}
-            />
-          )}
+        </div>
+
+        {game.fireState.effects.length > 0 && <p className="board-fire-legend">
+          <strong>Fire markers:</strong> <span className="mono">W</span> / <span className="mono">B</span> owner · number = turns left · <span className="mono">!</span> danger
+        </p>}
+        <FireNotice game={game} />
+      </section>
+
+      <aside className="console-column" aria-label="Tactical console">
+        <section className="panel setup-panel" aria-labelledby="setup-title">
+          <div className="section-heading setup-heading">
+            <h2 id="setup-title">Match &amp; AI</h2>
+            <span className="setup-mode-caption">{modeNames[mode]}</span>
+          </div>
+          <div className="mode-segmented" role="group" aria-label="Match mode">
+            {(Object.keys(modeNames) as MatchMode[]).map(value => (
+              <button
+                key={value}
+                type="button"
+                className="mode-segment"
+                aria-label={modeNames[value]}
+                aria-pressed={mode === value}
+                onClick={() => changeMode(value)}
+              >
+                {modeShortLabels[value]}
+              </button>
+            ))}
+          </div>
+
+          {mode !== 'local' && <>
+            <div className="ai-config-grid">
+              {!selfPlay && <label className="field">
+                <span className="eyebrow">AI difficulty</span>
+                <select value={botColor === 'white' ? whiteDifficulty : blackDifficulty} onChange={event => {
+                  const nextDiff = event.currentTarget.value as BotDifficulty
+                  if (botColor === 'white') setWhiteDifficulty(nextDiff)
+                  else setBlackDifficulty(nextDiff)
+                  setBotTime(BOT_PROFILES[nextDiff].defaultTimeMs)
+                }}>
+                  {UI_DIFFICULTIES.map(diff => <option key={diff} value={diff}>{BOT_PROFILES[diff].label}</option>)}
+                </select>
+              </label>}
+
+              {selfPlay && <>
+                <label className="field">
+                  <span className="eyebrow">White AI</span>
+                  <select value={whiteDifficulty} onChange={event => setWhiteDifficulty(event.currentTarget.value as BotDifficulty)}>
+                    {UI_DIFFICULTIES.map(diff => <option key={diff} value={diff}>{BOT_PROFILES[diff].label}</option>)}
+                  </select>
+                </label>
+                <label className="field">
+                  <span className="eyebrow">Black AI</span>
+                  <select value={blackDifficulty} onChange={event => setBlackDifficulty(event.currentTarget.value as BotDifficulty)}>
+                    {UI_DIFFICULTIES.map(diff => <option key={diff} value={diff}>{BOT_PROFILES[diff].label}</option>)}
+                  </select>
+                </label>
+              </>}
+
+              <label className={`field${selfPlay ? ' field-span' : ''}`}>
+                <span className="eyebrow">AI time per move</span>
+                <select value={botTime} onChange={event => {
+                  bot.pause()
+                  setBotTime(Number(event.currentTarget.value))
+                }}>
+                  {botTimeOptions.map(time => <option key={time} value={time}>{formatTimeOption(time)}</option>)}
+                </select>
+              </label>
+            </div>
+
+            <div className="bot-toggles">
+              {human && <label className="bot-toggle">
+                <input type="checkbox" checked={ponderEnabled} onChange={event => setPonderEnabled(event.currentTarget.checked)} />
+                <span>Ponder on my turn</span>
+              </label>}
+              <label className="bot-toggle">
+                <input type="checkbox" checked={showPvHint} onChange={event => setShowPvHint(event.currentTarget.checked)} />
+                <span>Highlight AI hint</span>
+              </label>
+            </div>
+          </>}
         </section>
 
-        <section className="panel graveyard-panel" aria-labelledby="graveyard-title">
-          <div className="section-heading"><h2 id="graveyard-title">Graveyards</h2></div>
-          <Graveyard game={game} color="white" highlightRevivable={selected?.type === 'necromancer' && game.currentPlayer === 'white'} />
-          <Graveyard game={game} color="black" highlightRevivable={selected?.type === 'necromancer' && game.currentPlayer === 'black'} />
-          <Quotas game={game} />
-        </section>
-      </aside>
-
-      <aside className="details-column" aria-label={selfPlay ? 'Statistics and moves' : 'Piece actions and moves'}>
         {selfPlay ? <SpectatorStats session={session} /> : <section className="panel action-panel" aria-labelledby="actions-title">
-          <div className="section-heading"><h2 id="actions-title">Piece actions</h2></div>
+          <div className="section-heading">
+            <h2 id="actions-title">Piece inspector</h2>
+            {selected?.currentSquare && <span className="count mono">{squareName(selected.currentSquare)}</span>}
+          </div>
           {selected ? <>
             <div className="selected-detail">
               <span className="action-glyph"><PieceGlyph type={selected.type} color={selected.color} /></span>
-              <div><h3>{nameOf(selected.type)} <span>{squareName(selected.currentSquare!)}</span></h3>
+              <div><h3>{nameOf(selected.type)} <span className="mono">{squareName(selected.currentSquare!)}</span></h3>
                 <p>{descriptions[selected.type]}</p></div>
             </div>
             {selected.type === 'dragon' && <>
@@ -618,9 +794,9 @@ export function App() {
                 </button>)}
               </div>
               {preview ? <PreviewDetails game={game} preview={preview} />
-                : timing === 'after' && <p className="ability-preview">Choose a destination to preview the fire.</p>}
+                : timing === 'after' && <p className="ability-preview">Choose a destination square to preview the fire cone.</p>}
               {pending && <div className="fire-confirm">
-                <p>Dragon destination: <strong>{squareName(pending.destination)}</strong></p>
+                <p>Dragon destination: <strong className="mono">{squareName(pending.destination)}</strong></p>
                 {actionFireRisk(game, pending) && <p className="fire-risk-warning">
                   The Dragon will be destroyed when active fire expires on this turn.
                 </p>}
@@ -651,25 +827,38 @@ export function App() {
                   return <li key={id}><button type="button" disabled={!action} onClick={() => { if (action) play(action) }}>
                     <span className="revive-glyph"><PieceGlyph type={piece.baseType} color={piece.color} /></span>
                     <span>
-                      <strong>{nameOf(piece.baseType)} · {spawn}</strong>
+                      <strong>{nameOf(piece.baseType)} · <span className="mono">{spawn}</span></strong>
                       <small>{occupied ? 'Occupied spawn' : 'Empty spawn'} · {remaining} quota left</small>
                       <small>{hint}</small>
                     </span>
                   </button></li>
                 })}
-              </ul> : <p className="empty-state">There are no allies in your graveyard.</p>}
+              </ul> : <p className="empty-state">No allies in your graveyard.</p>}
             </>}
-          </> : <p className="empty-state">{botTurn ? 'Wait for the bot to finish its turn.' : ready
-            ? 'Select one of your pieces to see its moves and abilities.'
-            : 'Restart to begin another match.'}</p>}
+          </> : <p className="empty-state">{botTurn ? 'Bot is calculating its move…' : ready
+            ? 'Select a piece on the board to inspect moves or abilities.'
+            : 'Match finished — restart to begin a new game.'}</p>}
+        </section>}
+
+        {hasTelemetry && <section className="panel telemetry-panel" aria-label="AI telemetry">
+          <BotPanel
+            display={bot.display}
+            ponder={bot.ponderDisplay}
+            hint={hintCtrl.hint?.position === game ? hintCtrl.hint : null}
+            resetKey={matchSeq}
+            onRetry={bot.retry}
+          />
         </section>}
 
         <History game={game} />
 
-        <section className="variant-panel" aria-label="Variant pieces">
-          <div className="section-heading"><h2>Variant pieces</h2></div>
-          <ul>{(['dragon', 'necromancer', 'shielder'] as const).map(type =>
-            <li key={type}><span className="variant-glyph"><PieceGlyph type={type} color="black" /></span>{nameOf(type)}</li>)}</ul>
+        <section className="panel graveyard-panel" aria-labelledby="graveyard-title">
+          <div className="section-heading"><h2 id="graveyard-title">Graveyards</h2></div>
+          <div className="graveyard-grid">
+            <Graveyard game={game} color="white" highlightRevivable={selected?.type === 'necromancer' && game.currentPlayer === 'white'} />
+            <Graveyard game={game} color="black" highlightRevivable={selected?.type === 'necromancer' && game.currentPlayer === 'black'} />
+          </div>
+          <Quotas game={game} />
         </section>
       </aside>
     </main>
@@ -679,10 +868,10 @@ export function App() {
       <div className="promotion-options">{promotion.map(action => <button className="control-button" type="button"
         key={action.promotion} onClick={() => play(action)}>
         <span className="promotion-glyph"><PieceGlyph type={action.promotion!} color={game.currentPlayer} /></span>
-        {nameOf(action.promotion!)}
+        <span>{nameOf(action.promotion!)}</span>
       </button>)}</div>
     </Dialog>}
-    {dialog === 'rules' && <Dialog title="How to play" onClose={() => setDialog(null)}><Rules /></Dialog>}
+    {dialog === 'rules' && <Dialog title="Field guide" wide onClose={() => setDialog(null)}><Rules /></Dialog>}
     {dialog === 'restart' && <Dialog title="Restart match?" onClose={() => setDialog(null)}>
       <p>The board and move history will return to the starting position.{selfPlay && ' Playback will be paused.'}</p>
       <div className="dialog-actions">
