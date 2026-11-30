@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import type { Color, PieceType } from "../engine/model";
 
 interface PieceGlyphProps {
@@ -160,11 +160,47 @@ function artwork(ink: Ink, gradId: string, gemGradId: string, wingGradId: string
   };
 }
 
-export function PieceGlyph({ type, color, className }: PieceGlyphProps) {
-  const uid = useId().replace(/:/g, "");
-  const gradId = `pg-${color}-${uid}`;
-  const gemGradId = `pgg-${color}-${uid}`;
-  const wingGradId = `pgw-${color}-${uid}`;
+export const PieceGlyphDefs = memo(function PieceGlyphDefs() {
+  return (
+    <svg
+      width="0"
+      height="0"
+      aria-hidden="true"
+      focusable="false"
+      style={{ position: "absolute", pointerEvents: "none" }}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <defs>
+        {(["white", "black"] as const).map((color) => {
+          const ink = palette[color];
+          return (
+            <g key={color}>
+              <linearGradient id={`pg-${color}`} x1="15%" y1="5%" x2="85%" y2="95%">
+                <stop offset="0%" stopColor={ink.gradStart} />
+                <stop offset="55%" stopColor={ink.gradMid} />
+                <stop offset="100%" stopColor={ink.gradEnd} />
+              </linearGradient>
+              <linearGradient id={`pgg-${color}`} x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#fff3d6" />
+                <stop offset="45%" stopColor={ink.gem} />
+                <stop offset="100%" stopColor={ink.eye} />
+              </linearGradient>
+              <linearGradient id={`pgw-${color}`} x1="10%" y1="10%" x2="90%" y2="95%">
+                <stop offset="0%" stopColor={ink.wingStart} />
+                <stop offset="100%" stopColor={ink.wingEnd} />
+              </linearGradient>
+            </g>
+          );
+        })}
+      </defs>
+    </svg>
+  );
+});
+
+export const PieceGlyph = memo(function PieceGlyph({ type, color, className }: PieceGlyphProps) {
+  const gradId = `pg-${color}`;
+  const gemGradId = `pgg-${color}`;
+  const wingGradId = `pgw-${color}`;
   const ink = palette[color];
 
   return (
@@ -182,23 +218,7 @@ export function PieceGlyph({ type, color, className }: PieceGlyphProps) {
       strokeWidth="2"
       xmlns="http://www.w3.org/2000/svg"
     >
-      <defs>
-        <linearGradient id={gradId} x1="15%" y1="5%" x2="85%" y2="95%">
-          <stop offset="0%" stopColor={ink.gradStart} />
-          <stop offset="55%" stopColor={ink.gradMid} />
-          <stop offset="100%" stopColor={ink.gradEnd} />
-        </linearGradient>
-        <linearGradient id={gemGradId} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#fff3d6" />
-          <stop offset="45%" stopColor={ink.gem} />
-          <stop offset="100%" stopColor={ink.eye} />
-        </linearGradient>
-        <linearGradient id={wingGradId} x1="10%" y1="10%" x2="90%" y2="95%">
-          <stop offset="0%" stopColor={ink.wingStart} />
-          <stop offset="100%" stopColor={ink.wingEnd} />
-        </linearGradient>
-      </defs>
       {artwork(ink, gradId, gemGradId, wingGradId)[type]}
     </svg>
   );
-}
+});

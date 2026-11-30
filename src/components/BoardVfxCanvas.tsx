@@ -1,8 +1,65 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import { fireCone, turnsRemaining, type FirePreview } from '../engine/fire'
 import { BOARD_SIZE, type Color, type GameState, type Square } from '../engine/model'
 
 const BLEED = 20
+
+const OUTER_WHITE_STOPS: readonly [string, string, string, string] = [
+  'rgba(255, 248, 200, 0.72)',
+  'rgba(255, 148, 18, 0.62)',
+  'rgba(232, 42, 8, 0.36)',
+  'rgba(120, 8, 0, 0)',
+]
+
+const OUTER_BLACK_STOPS: readonly [string, string, string, string] = [
+  'rgba(255, 224, 195, 0.72)',
+  'rgba(255, 52, 92, 0.62)',
+  'rgba(170, 18, 130, 0.38)',
+  'rgba(60, 0, 85, 0)',
+]
+
+const INNER_WHITE_STOPS: readonly [string, string, string, string] = [
+  'rgba(255, 255, 240, 0.82)',
+  'rgba(255, 225, 110, 0.55)',
+  'rgba(255, 120, 40, 0.16)',
+  'rgba(255, 80, 0, 0)',
+]
+
+const INNER_BLACK_STOPS: readonly [string, string, string, string] = [
+  'rgba(255, 255, 240, 0.82)',
+  'rgba(255, 165, 190, 0.55)',
+  'rgba(255, 120, 40, 0.16)',
+  'rgba(255, 80, 0, 0)',
+]
+
+const INNER_OVERLAP_STOPS: readonly [string, string, string, string] = [
+  'rgba(255, 255, 240, 0.82)',
+  'rgba(255, 210, 140, 0.55)',
+  'rgba(255, 120, 40, 0.16)',
+  'rgba(255, 80, 0, 0)',
+]
+
+const COLOR_SHIELD_STROKE = '#72efdd'
+const COLOR_SHIELD_FILL = '#2ec4b6'
+const COLOR_SUMMON_OUTER = '#a855f7'
+const COLOR_SUMMON_CORE = '#52e5a5'
+const COLOR_SIGIL_GREEN = '#5cebaf'
+const COLOR_SIGIL_PURPLE = '#b46eff'
+const COLOR_BURN_RING = '#ff8223'
+const COLOR_CAPTURE_RING = '#ffe09b'
+
+const COLOR_ASH_HOT = '#ff962d'
+const COLOR_ASH_MID = '#b43714'
+const COLOR_ASH_COOL = '#372a2e'
+
+const COLOR_SHIELD_PT = '#72efdd'
+const COLOR_ARCANE_PURPLE = '#b978ff'
+const COLOR_ARCANE_GREEN = '#5aebaf'
+const COLOR_IMPACT_PT = '#ffd782'
+const COLOR_BLACK_CORE = '#ffe1c8'
+const COLOR_BLACK_EMBER = '#ff3269'
+const COLOR_WHITE_CORE = '#fff5c3'
+const COLOR_WHITE_EMBER = '#ff7d14'
 
 interface ActiveFireCell {
   file: number
@@ -41,6 +98,26 @@ interface PendingBurst {
   run: (cw: number, ch: number) => void
 }
 
+interface VfxSpriteCache {
+  key: string
+  unitW: number
+  unitH: number
+  glowW: number
+  glowH: number
+  padW: number
+  padH: number
+  glowWhite: HTMLCanvasElement
+  glowBlack: HTMLCanvasElement
+  glowOverlap: HTMLCanvasElement
+  outerWhite: HTMLCanvasElement
+  outerBlack: HTMLCanvasElement
+  innerWhite: HTMLCanvasElement
+  innerBlack: HTMLCanvasElement
+  innerOverlap: HTMLCanvasElement
+  previewActive: HTMLCanvasElement
+  previewCanceled: HTMLCanvasElement
+}
+
 interface Props {
   game: GameState
   preview?: FirePreview
@@ -53,9 +130,159 @@ function sqCenter(sq: Square, cw: number, ch: number) {
   }
 }
 
-export function BoardVfxCanvas({ game, preview }: Props) {
+function makeCanvas(w: number, h: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, w)
+  canvas.height = Math.max(1, h)
+  return canvas
+}
+
+function drawUprightFlameTongue(
+  c: CanvasRenderingContext2D,
+  bx: number,
+  by: number,
+  width: number,
+  height: number,
+  paletteStops: readonly [string, string, string, string],
+) {
+  const grad = c.createLinearGradient(bx, by, bx, by - height)
+  grad.addColorStop(0, paletteStops[0])
+  grad.addColorStop(0.32, paletteStops[1])
+  grad.addColorStop(0.7, paletteStops[2])
+  grad.addColorStop(1, paletteStops[3])
+
+  c.fillStyle = grad
+  c.beginPath()
+  c.moveTo(bx - width * 0.5, by)
+  c.bezierCurveTo(
+    bx - width * 0.68,
+    by - height * 0.34,
+    bx - width * 0.24,
+    by - height * 0.72,
+    bx,
+    by - height,
+  )
+  c.bezierCurveTo(
+    bx + width * 0.24,
+    by - height * 0.68,
+    bx + width * 0.68,
+    by - height * 0.32,
+    bx + width * 0.5,
+    by,
+  )
+  c.closePath()
+  c.fill()
+}
+
+function bakeGlowSprite(
+  cw: number,
+  ch: number,
+  dpr: number,
+  glowW: number,
+  glowH: number,
+  stops: readonly [string, string, string],
+): HTMLCanvasElement {
+  const canvas = makeCanvas(Math.ceil(glowW * dpr), Math.ceil(glowH * dpr))
+  const g = canvas.getContext('2d')
+  if (!g) return canvas
+  g.setTransform(dpr, 0, 0, dpr, 0, 0)
+  const grad = g.createRadialGradient(cw * 0.65, ch * 0.91, cw * 0.05, cw * 0.65, ch * 0.87, cw * 0.68)
+  grad.addColorStop(0, stops[0])
+  grad.addColorStop(0.55, stops[1])
+  grad.addColorStop(1, stops[2])
+  g.fillStyle = grad
+  g.fillRect(0, 0, glowW, glowH)
+  return canvas
+}
+
+function bakeTongueSprite(
+  unitW: number,
+  unitH: number,
+  dpr: number,
+  padW: number,
+  padH: number,
+  stops: readonly [string, string, string, string],
+): HTMLCanvasElement {
+  const canvas = makeCanvas(Math.ceil(padW * dpr), Math.ceil(padH * dpr))
+  const g = canvas.getContext('2d')
+  if (!g) return canvas
+  g.setTransform(dpr, 0, 0, dpr, 0, 0)
+  drawUprightFlameTongue(g, padW * 0.5, padH, unitW, unitH, stops)
+  return canvas
+}
+
+function bakePreviewSprite(
+  cw: number,
+  ch: number,
+  dpr: number,
+  canceled: boolean,
+): HTMLCanvasElement {
+  const canvas = makeCanvas(Math.ceil(cw * dpr), Math.ceil(ch * dpr))
+  const g = canvas.getContext('2d')
+  if (!g) return canvas
+  g.setTransform(dpr, 0, 0, dpr, 0, 0)
+  const cx = cw * 0.5
+  const cy = ch * 0.5
+  const grad = canceled
+    ? g.createRadialGradient(cx, cy, 2, cx, cy, cw * 0.52)
+    : g.createRadialGradient(cx, ch * 0.78, 2, cx, ch * 0.6, cw * 0.55)
+  if (canceled) {
+    grad.addColorStop(0, 'rgba(114, 239, 221, 0.24)')
+    grad.addColorStop(1, 'rgba(46, 196, 182, 0)')
+  } else {
+    grad.addColorStop(0, 'rgba(255, 175, 65, 0.3)')
+    grad.addColorStop(1, 'rgba(255, 60, 10, 0)')
+  }
+  g.fillStyle = grad
+  g.fillRect(0, 0, cw, ch)
+  return canvas
+}
+
+function buildSpriteCache(cw: number, ch: number, dpr: number, key: string): VfxSpriteCache {
+  const unitW = cw
+  const unitH = ch
+  const glowW = cw * 1.3
+  const glowH = ch * 1.3
+  const padW = unitW * 1.4
+  const padH = unitH * 1.05
+
+  return {
+    key,
+    unitW,
+    unitH,
+    glowW,
+    glowH,
+    padW,
+    padH,
+    glowWhite: bakeGlowSprite(cw, ch, dpr, glowW, glowH, [
+      'rgba(255, 210, 110, 0.38)',
+      'rgba(255, 100, 15, 0.24)',
+      'rgba(0, 0, 0, 0)',
+    ]),
+    glowBlack: bakeGlowSprite(cw, ch, dpr, glowW, glowH, [
+      'rgba(255, 160, 180, 0.36)',
+      'rgba(215, 25, 110, 0.24)',
+      'rgba(0, 0, 0, 0)',
+    ]),
+    glowOverlap: bakeGlowSprite(cw, ch, dpr, glowW, glowH, [
+      'rgba(255, 225, 160, 0.42)',
+      'rgba(255, 70, 120, 0.28)',
+      'rgba(0, 0, 0, 0)',
+    ]),
+    outerWhite: bakeTongueSprite(unitW, unitH, dpr, padW, padH, OUTER_WHITE_STOPS),
+    outerBlack: bakeTongueSprite(unitW, unitH, dpr, padW, padH, OUTER_BLACK_STOPS),
+    innerWhite: bakeTongueSprite(unitW, unitH, dpr, padW, padH, INNER_WHITE_STOPS),
+    innerBlack: bakeTongueSprite(unitW, unitH, dpr, padW, padH, INNER_BLACK_STOPS),
+    innerOverlap: bakeTongueSprite(unitW, unitH, dpr, padW, padH, INNER_OVERLAP_STOPS),
+    previewActive: bakePreviewSprite(cw, ch, dpr, false),
+    previewCanceled: bakePreviewSprite(cw, ch, dpr, true),
+  }
+}
+
+export const BoardVfxCanvas = memo(function BoardVfxCanvas({ game, preview }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const sizeRef = useRef({ w: 600, h: 600, dpr: 1 })
+  const spriteCacheRef = useRef<VfxSpriteCache | null>(null)
   const particlesRef = useRef<Particle[]>([])
   const ringsRef = useRef<ShockRing[]>([])
   const pendingRef = useRef<PendingBurst[]>([])
@@ -153,8 +380,8 @@ export function BoardVfxCanvas({ game, preview }: Props) {
           if (!sSq) continue
           pendingRef.current.push({
             triggerAt: now + delay + 80,
-            run: (cw, ch) => {
-              const c = sqCenter(sSq, cw, ch)
+            run: (cw) => {
+              const c = sqCenter(sSq, cw, cw)
               ringsRef.current.push({
                 x: c.x,
                 y: c.y,
@@ -321,6 +548,14 @@ export function BoardVfxCanvas({ game, preview }: Props) {
         canvas.width = targetW
         canvas.height = targetH
       }
+      const cw = (rect.width - 2 * BLEED) / BOARD_SIZE
+      const ch = (rect.height - 2 * BLEED) / BOARD_SIZE
+      if (cw > 0 && ch > 0) {
+        const cacheKey = `${Math.round(cw * dpr)}x${Math.round(ch * dpr)}@${dpr}`
+        if (!spriteCacheRef.current || spriteCacheRef.current.key !== cacheKey) {
+          spriteCacheRef.current = buildSpriteCache(cw, ch, dpr, cacheKey)
+        }
+      }
     }
 
     const observer = new ResizeObserver(() => {
@@ -330,50 +565,13 @@ export function BoardVfxCanvas({ game, preview }: Props) {
     observer.observe(canvas)
     syncSize()
 
-    function drawFlameTongue(
-      c: CanvasRenderingContext2D,
-      bx: number,
-      by: number,
-      width: number,
-      height: number,
-      sway: number,
-      paletteStops: readonly [string, string, string, string],
-    ) {
-      const grad = c.createLinearGradient(bx, by, bx + sway * 0.6, by - height)
-      grad.addColorStop(0, paletteStops[0])
-      grad.addColorStop(0.32, paletteStops[1])
-      grad.addColorStop(0.7, paletteStops[2])
-      grad.addColorStop(1, paletteStops[3])
-
-      c.fillStyle = grad
-      c.beginPath()
-      c.moveTo(bx - width * 0.5, by)
-      c.bezierCurveTo(
-        bx - width * 0.68,
-        by - height * 0.34,
-        bx - width * 0.24 + sway * 0.5,
-        by - height * 0.72,
-        bx + sway,
-        by - height,
-      )
-      c.bezierCurveTo(
-        bx + width * 0.24 + sway * 0.5,
-        by - height * 0.68,
-        bx + width * 0.68,
-        by - height * 0.32,
-        bx + width * 0.5,
-        by,
-      )
-      c.closePath()
-      c.fill()
-    }
-
     function renderFrame(now: number) {
       if (!ctx) return
       const { w, h, dpr } = sizeRef.current
       const cw = (w - 2 * BLEED) / BOARD_SIZE
       const ch = (h - 2 * BLEED) / BOARD_SIZE
-      if (cw <= 0 || ch <= 0) {
+      const sprites = spriteCacheRef.current
+      if (cw <= 0 || ch <= 0 || !sprites) {
         rafRef.current = null
         return
       }
@@ -382,27 +580,69 @@ export function BoardVfxCanvas({ game, preview }: Props) {
       lastTickRef.current = now
       const t = now / 1000
 
-      // Flush pending delayed bursts
-      if (pendingRef.current.length > 0) {
-        const remaining: PendingBurst[] = []
-        for (const b of pendingRef.current) {
+      // Flush pending delayed bursts using in-place compaction
+      const pending = pendingRef.current
+      if (pending.length > 0) {
+        let pWrite = 0
+        for (let i = 0; i < pending.length; i++) {
+          const b = pending[i]
           if (now >= b.triggerAt) b.run(cw, ch)
-          else remaining.push(b)
+          else pending[pWrite++] = b
         }
-        pendingRef.current = remaining
+        pending.length = pWrite
       }
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.globalAlpha = 1
+      ctx.globalCompositeOperation = 'source-over'
       ctx.clearRect(0, 0, w, h)
 
       const fires = fireRef.current
       const prev = previewRef.current
 
-      // 1. Render Active Roaring Fires
-      for (const cell of fires) {
+      // Update & compact rings in place before grouped passes
+      const rings = ringsRef.current
+      let hasCaptureRings = false
+      if (rings.length > 0) {
+        let rWrite = 0
+        for (let i = 0; i < rings.length; i++) {
+          const ring = rings[i]
+          ring.life += dt
+          if (ring.life >= ring.maxLife) continue
+          if (ring.kind === 'capture') hasCaptureRings = true
+          rings[rWrite++] = ring
+        }
+        rings.length = rWrite
+      }
+
+      // Update & compact particles in place before grouped passes
+      const particles = particlesRef.current
+      let hasSourceOverAsh = false
+      if (particles.length > 0) {
+        let ptWrite = 0
+        for (let i = 0; i < particles.length; i++) {
+          const pt = particles[i]
+          pt.life += dt
+          if (pt.life >= pt.maxLife) continue
+          pt.x += pt.vx * dt + Math.sin(t * 9 + pt.seed) * dt * cw * 0.16
+          pt.y += pt.vy * dt
+          if (pt.kind === 'ash' && pt.life / pt.maxLife >= 0.45) {
+            hasSourceOverAsh = true
+          }
+          particles[ptWrite++] = pt
+        }
+        particles.length = ptWrite
+      }
+
+      // --- ADDITIVE ('lighter') PASS GROUP ---
+      ctx.globalCompositeOperation = 'lighter'
+
+      // 1. Active Roaring Fires (Pre-baked offscreen sprites + affine shear)
+      const { unitW, unitH, glowW, glowH, padW, padH } = sprites
+      for (let cIdx = 0; cIdx < fires.length; cIdx++) {
+        const cell = fires[cIdx]
         const x = BLEED + cell.file * cw
         const y = BLEED + (BOARD_SIZE - 1 - cell.rank) * ch
-        const cx = x + cw * 0.5
         const baseY = y + ch * 0.94
         const imminent = cell.minRemaining === 1
         const overlap = cell.hasWhite && cell.hasBlack
@@ -411,77 +651,60 @@ export function BoardVfxCanvas({ game, preview }: Props) {
         const speed = imminent ? 10.5 : 7.2
 
         // Molten floor glow
-        ctx.save()
-        ctx.globalCompositeOperation = 'lighter'
         const glowPulse = 0.72 + 0.28 * Math.sin(t * speed + seedBase)
-        const glow = ctx.createRadialGradient(cx, y + ch * 0.76, cw * 0.05, cx, y + ch * 0.72, cw * 0.68)
-        if (overlap) {
-          glow.addColorStop(0, `rgba(255, 225, 160, ${0.42 * glowPulse})`)
-          glow.addColorStop(0.5, `rgba(255, 70, 120, ${0.28 * glowPulse})`)
-          glow.addColorStop(1, 'rgba(0, 0, 0, 0)')
-        } else if (cell.hasWhite) {
-          glow.addColorStop(0, `rgba(255, 210, 110, ${0.38 * glowPulse})`)
-          glow.addColorStop(0.55, `rgba(255, 100, 15, ${0.24 * glowPulse})`)
-          glow.addColorStop(1, 'rgba(0, 0, 0, 0)')
-        } else {
-          glow.addColorStop(0, `rgba(255, 160, 180, ${0.36 * glowPulse})`)
-          glow.addColorStop(0.55, `rgba(215, 25, 110, ${0.24 * glowPulse})`)
-          glow.addColorStop(1, 'rgba(0, 0, 0, 0)')
-        }
-        ctx.fillStyle = glow
-        ctx.fillRect(x - cw * 0.15, y - ch * 0.15, cw * 1.3, ch * 1.3)
+        const glowSprite = overlap ? sprites.glowOverlap : cell.hasWhite ? sprites.glowWhite : sprites.glowBlack
+        ctx.globalAlpha = glowPulse
+        ctx.drawImage(glowSprite, x - cw * 0.15, y - ch * 0.15, glowW, glowH)
+
+        ctx.globalAlpha = 1
 
         // 6 Writhing Outer/Mid Flame Tongues
         const tongues = 6
         for (let i = 0; i < tongues; i++) {
-          const norm = (i + 0.5) / tongues // 0..1 across width
-          const bell = 1 - Math.abs(norm - 0.5) * 1.55 // taller in center
+          const norm = (i + 0.5) / tongues
+          const bell = 1 - Math.abs(norm - 0.5) * 1.55
           const s = seedBase + i * 67
           const flicker = 0.82 + 0.24 * Math.sin(t * speed + s) + 0.1 * Math.cos(t * 14.3 - s)
           const fH = ch * (0.48 + 0.48 * Math.max(0.25, bell)) * intensity * flicker
           const fW = cw * (0.28 + 0.12 * Math.max(0, bell))
+          if (fH <= 0) continue
           const sway = cw * 0.15 * (Math.sin(t * 6.4 + s) + 0.45 * Math.cos(t * 11.8 + s * 0.7))
           const bx = x + cw * (0.14 + 0.72 * norm)
-
           const useWhitePalette = overlap ? i % 2 === 0 : cell.hasWhite
-          const stops: readonly [string, string, string, string] = useWhitePalette
-            ? [
-                'rgba(255, 248, 200, 0.72)',
-                'rgba(255, 148, 18, 0.62)',
-                'rgba(232, 42, 8, 0.36)',
-                'rgba(120, 8, 0, 0)',
-              ]
-            : [
-                'rgba(255, 224, 195, 0.72)',
-                'rgba(255, 52, 92, 0.62)',
-                'rgba(170, 18, 130, 0.38)',
-                'rgba(60, 0, 85, 0)',
-              ]
-          drawFlameTongue(ctx, bx, baseY, fW, fH, sway, stops)
+          const tongueSprite = useWhitePalette ? sprites.outerWhite : sprites.outerBlack
+
+          const skew = sway / fH
+          const sx = fW / unitW
+          const sy = fH / unitH
+          ctx.setTransform(dpr * sx, 0, dpr * (-skew * sy), dpr * sy, dpr * bx, dpr * baseY)
+          ctx.drawImage(tongueSprite, -padW * 0.5, -padH, padW, padH)
         }
 
         // 3 Incandescent Inner Core Tongues
+        const innerSprite = overlap ? sprites.innerOverlap : cell.hasWhite ? sprites.innerWhite : sprites.innerBlack
         for (let i = 0; i < 3; i++) {
           const s = seedBase + i * 113 + 9
           const flicker = 0.85 + 0.2 * Math.sin(t * (speed + 3) + s)
           const fH = ch * (0.28 + (i === 1 ? 0.14 : 0.04)) * intensity * flicker
           const fW = cw * 0.24
+          if (fH <= 0) continue
           const sway = cw * 0.08 * Math.sin(t * 8.1 + s)
           const bx = x + cw * (0.28 + i * 0.22)
-          drawFlameTongue(ctx, bx, baseY + 1, fW, fH, sway, [
-            'rgba(255, 255, 240, 0.82)',
-            overlap ? 'rgba(255, 210, 140, 0.55)' : cell.hasWhite ? 'rgba(255, 225, 110, 0.55)' : 'rgba(255, 165, 190, 0.55)',
-            'rgba(255, 120, 40, 0.16)',
-            'rgba(255, 80, 0, 0)',
-          ])
+
+          const skew = sway / fH
+          const sx = fW / unitW
+          const sy = fH / unitH
+          ctx.setTransform(dpr * sx, 0, dpr * (-skew * sy), dpr * sy, dpr * bx, dpr * (baseY + 1))
+          ctx.drawImage(innerSprite, -padW * 0.5, -padH, padW, padH)
         }
-        ctx.restore()
+
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
         // Spawn continuous rising ember sparks
-        if (!reducedMotion && particlesRef.current.length < 280) {
+        if (!reducedMotion && particles.length < 280) {
           const spawnChance = imminent ? 0.42 : 0.22
           if (Math.random() < spawnChance) {
-            particlesRef.current.push({
+            particles.push({
               x: x + cw * (0.18 + Math.random() * 0.64),
               y: baseY - Math.random() * ch * 0.25,
               vx: (Math.random() - 0.5) * cw * 0.4,
@@ -497,179 +720,176 @@ export function BoardVfxCanvas({ game, preview }: Props) {
         }
       }
 
-      // 2. Preview Cone Shimmer (Dragon hover / Shielder ward)
+      // 2. Preview Cone Shimmer (Pre-baked offscreen sprites)
       if (prev && prev.cells.length > 0) {
-        const canceled = prev.canceledBy.length > 0
+        const previewSprite = prev.canceledBy.length > 0 ? sprites.previewCanceled : sprites.previewActive
         const pulse = 0.55 + 0.45 * Math.sin(t * 6.5)
-        ctx.save()
-        ctx.globalCompositeOperation = 'lighter'
-        for (const cell of prev.cells) {
-          const x = BLEED + cell.square.file * cw
-          const y = BLEED + (BOARD_SIZE - 1 - cell.square.rank) * ch
-          const cx = x + cw * 0.5
-          const cy = y + ch * 0.5
-          if (canceled) {
-            const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, cw * 0.52)
-            g.addColorStop(0, `rgba(114, 239, 221, ${0.24 * pulse})`)
-            g.addColorStop(1, 'rgba(46, 196, 182, 0)')
-            ctx.fillStyle = g
-            ctx.fillRect(x, y, cw, ch)
-          } else {
-            const g = ctx.createRadialGradient(cx, y + ch * 0.78, 2, cx, y + ch * 0.6, cw * 0.55)
-            g.addColorStop(0, `rgba(255, 175, 65, ${0.3 * pulse})`)
-            g.addColorStop(1, 'rgba(255, 60, 10, 0)')
-            ctx.fillStyle = g
-            ctx.fillRect(x, y, cw, ch)
-          }
+        ctx.globalAlpha = pulse
+        for (let i = 0; i < prev.cells.length; i++) {
+          const sq = prev.cells[i].square
+          const x = BLEED + sq.file * cw
+          const y = BLEED + (BOARD_SIZE - 1 - sq.rank) * ch
+          ctx.drawImage(previewSprite, x, y, cw, ch)
         }
-        ctx.restore()
       }
 
-      // 3. Shockwave & Summoning Rings
-      if (ringsRef.current.length > 0) {
-        const aliveRings: ShockRing[] = []
-        ctx.save()
-        for (const ring of ringsRef.current) {
-          ring.life += dt
-          if (ring.life >= ring.maxLife) continue
-          aliveRings.push(ring)
-          const p = ring.life / ring.maxLife
-          const ease = 1 - Math.pow(1 - p, 3)
+      // 3A. Additive Shockwave & Summoning Rings
+      for (let i = 0; i < rings.length; i++) {
+        const ring = rings[i]
+        if (ring.kind === 'capture') continue
+        const p = ring.life / ring.maxLife
+        const ease = 1 - Math.pow(1 - p, 3)
 
-          if (ring.kind === 'shield') {
-            ctx.globalCompositeOperation = 'lighter'
-            ctx.strokeStyle = `rgba(114, 239, 221, ${(1 - p) * 0.9})`
-            ctx.lineWidth = Math.max(2, cw * 0.08 * (1 - p * 0.6))
+        if (ring.kind === 'shield') {
+          ctx.globalAlpha = (1 - p) * 0.9
+          ctx.strokeStyle = COLOR_SHIELD_STROKE
+          ctx.lineWidth = Math.max(2, cw * 0.08 * (1 - p * 0.6))
+          ctx.beginPath()
+          ctx.arc(ring.x, ring.y, ring.maxRadius * ease, 0, Math.PI * 2)
+          ctx.stroke()
+
+          ctx.globalAlpha = (1 - p) * 0.2
+          ctx.fillStyle = COLOR_SHIELD_FILL
+          ctx.fill()
+        } else if (ring.kind === 'summon') {
+          const alpha = Math.sin(p * Math.PI)
+          if (ring.fromX !== undefined && ring.fromY !== undefined && p < 0.65) {
+            const arcP = p / 0.65
+            const mx = (ring.fromX + ring.x) * 0.5
+            const my = (ring.fromY + ring.y) * 0.5 - ch * 0.85
             ctx.beginPath()
-            ctx.arc(ring.x, ring.y, ring.maxRadius * ease, 0, Math.PI * 2)
+            ctx.moveTo(ring.fromX, ring.fromY)
+            ctx.quadraticCurveTo(mx, my, ring.x, ring.y)
+
+            ctx.globalAlpha = 0.85 * (1 - arcP)
+            ctx.strokeStyle = COLOR_SUMMON_OUTER
+            ctx.lineWidth = Math.max(2, cw * 0.08)
             ctx.stroke()
 
-            ctx.fillStyle = `rgba(46, 196, 182, ${(1 - p) * 0.2})`
-            ctx.fill()
-          } else if (ring.kind === 'summon') {
-            ctx.globalCompositeOperation = 'lighter'
-            const alpha = Math.sin(p * Math.PI)
-            // Soul tether arc from Necromancer to revived square
-            if (ring.fromX !== undefined && ring.fromY !== undefined && p < 0.65) {
-              const arcP = p / 0.65
-              const grad = ctx.createLinearGradient(ring.fromX, ring.fromY, ring.x, ring.y)
-              grad.addColorStop(0, `rgba(168, 85, 247, ${0.85 * (1 - arcP)})`)
-              grad.addColorStop(1, `rgba(82, 225, 165, ${0.95 * (1 - arcP)})`)
-              ctx.strokeStyle = grad
-              ctx.lineWidth = Math.max(2, cw * 0.07)
-              ctx.beginPath()
-              const mx = (ring.fromX + ring.x) * 0.5
-              const my = (ring.fromY + ring.y) * 0.5 - ch * 0.85
-              ctx.moveTo(ring.fromX, ring.fromY)
-              ctx.quadraticCurveTo(mx, my, ring.x, ring.y)
-              ctx.stroke()
-            }
-            // Rotating double arcane sigil
-            const rad = ring.maxRadius * (0.45 + 0.35 * ease)
-            ctx.save()
-            ctx.translate(ring.x, ring.y)
-            ctx.rotate(t * 3.4)
-            ctx.strokeStyle = `rgba(92, 235, 175, ${alpha * 0.9})`
-            ctx.lineWidth = 2.2
-            ctx.beginPath()
-            ctx.arc(0, 0, rad, 0, Math.PI * 2)
+            ctx.globalAlpha = 0.95 * (1 - arcP)
+            ctx.strokeStyle = COLOR_SUMMON_CORE
+            ctx.lineWidth = Math.max(1.2, cw * 0.04)
             ctx.stroke()
-            ctx.strokeStyle = `rgba(180, 110, 255, ${alpha * 0.85})`
-            ctx.beginPath()
-            for (let k = 0; k < 4; k++) {
-              const a = (Math.PI / 2) * k
-              const px = Math.cos(a) * rad * 0.85
-              const py = Math.sin(a) * rad * 0.85
-              if (k === 0) ctx.moveTo(px, py)
-              else ctx.lineTo(px, py)
-            }
-            ctx.closePath()
-            ctx.stroke()
-            ctx.restore()
-          } else if (ring.kind === 'burn') {
-            ctx.globalCompositeOperation = 'lighter'
-            ctx.strokeStyle = `rgba(255, 130, 35, ${(1 - p) * 0.95})`
-            ctx.lineWidth = Math.max(2, cw * 0.09 * (1 - p))
-            ctx.beginPath()
-            ctx.arc(ring.x, ring.y, ring.maxRadius * ease, 0, Math.PI * 2)
-            ctx.stroke()
-          } else {
-            ctx.strokeStyle = `rgba(255, 224, 155, ${(1 - p) * 0.85})`
+          }
+          const rad = ring.maxRadius * (0.45 + 0.35 * ease)
+          ctx.translate(ring.x, ring.y)
+          ctx.rotate(t * 3.4)
+          ctx.globalAlpha = alpha * 0.9
+          ctx.strokeStyle = COLOR_SIGIL_GREEN
+          ctx.lineWidth = 2.2
+          ctx.beginPath()
+          ctx.arc(0, 0, rad, 0, Math.PI * 2)
+          ctx.stroke()
+
+          ctx.globalAlpha = alpha * 0.85
+          ctx.strokeStyle = COLOR_SIGIL_PURPLE
+          ctx.beginPath()
+          const diamond = rad * 0.85
+          ctx.moveTo(diamond, 0)
+          ctx.lineTo(0, diamond)
+          ctx.lineTo(-diamond, 0)
+          ctx.lineTo(0, -diamond)
+          ctx.closePath()
+          ctx.stroke()
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        } else {
+          ctx.globalAlpha = (1 - p) * 0.95
+          ctx.strokeStyle = COLOR_BURN_RING
+          ctx.lineWidth = Math.max(2, cw * 0.09 * (1 - p))
+          ctx.beginPath()
+          ctx.arc(ring.x, ring.y, ring.maxRadius * ease, 0, Math.PI * 2)
+          ctx.stroke()
+        }
+      }
+
+      // 4A. Additive Particles (all non-ash + hot ash p < 0.45)
+      for (let i = 0; i < particles.length; i++) {
+        const pt = particles[i]
+        const p = pt.life / pt.maxLife
+        const alpha = 1 - p * p
+
+        if (pt.kind === 'ash') {
+          if (p >= 0.45) continue
+          ctx.globalAlpha = alpha
+          ctx.fillStyle = p < 0.35 ? COLOR_ASH_HOT : COLOR_ASH_MID
+          ctx.translate(pt.x, pt.y)
+          ctx.rotate(pt.seed + t * 5)
+          const s = pt.size * (1 - p * 0.4)
+          ctx.fillRect(-s * 0.7, -s * 0.4, s * 1.4, s * 0.8)
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+          continue
+        }
+
+        if (pt.kind === 'shield') {
+          ctx.globalAlpha = alpha * 0.9
+          ctx.fillStyle = COLOR_SHIELD_PT
+        } else if (pt.kind === 'arcane') {
+          ctx.globalAlpha = alpha * 0.9
+          ctx.fillStyle = pt.seed % 2 > 1 ? COLOR_ARCANE_PURPLE : COLOR_ARCANE_GREEN
+        } else if (pt.kind === 'impact') {
+          ctx.globalAlpha = alpha * 0.9
+          ctx.fillStyle = COLOR_IMPACT_PT
+        } else if (pt.color === 'black') {
+          ctx.globalAlpha = p < 0.3 ? alpha : alpha * 0.88
+          ctx.fillStyle = p < 0.3 ? COLOR_BLACK_CORE : COLOR_BLACK_EMBER
+        } else {
+          ctx.globalAlpha = p < 0.3 ? alpha : alpha * 0.88
+          ctx.fillStyle = p < 0.3 ? COLOR_WHITE_CORE : COLOR_WHITE_EMBER
+        }
+
+        const radius = pt.size * (pt.kind === 'breath' ? 1 - p * 0.5 : 1 - p * 0.3)
+        ctx.beginPath()
+        ctx.arc(pt.x, pt.y, Math.max(0.8, radius), 0, Math.PI * 2)
+        ctx.fill()
+      }
+
+      // --- SOURCE-OVER PASS GROUP ---
+      if (hasCaptureRings || hasSourceOverAsh) {
+        ctx.globalCompositeOperation = 'source-over'
+
+        if (hasCaptureRings) {
+          for (let i = 0; i < rings.length; i++) {
+            const ring = rings[i]
+            if (ring.kind !== 'capture') continue
+            const p = ring.life / ring.maxLife
+            const ease = 1 - Math.pow(1 - p, 3)
+            ctx.globalAlpha = (1 - p) * 0.85
+            ctx.strokeStyle = COLOR_CAPTURE_RING
             ctx.lineWidth = 2.4 * (1 - p)
             ctx.beginPath()
             ctx.arc(ring.x, ring.y, ring.maxRadius * ease, 0, Math.PI * 2)
             ctx.stroke()
           }
         }
-        ctx.restore()
-        ringsRef.current = aliveRings
-      }
 
-      // 4. Update & Render Particles
-      if (particlesRef.current.length > 0) {
-        const aliveParticles: Particle[] = []
-        ctx.save()
-        for (const pt of particlesRef.current) {
-          pt.life += dt
-          if (pt.life >= pt.maxLife) continue
-          aliveParticles.push(pt)
-
-          const p = pt.life / pt.maxLife
-          const alpha = 1 - p * p
-          pt.x += pt.vx * dt + Math.sin(t * 9 + pt.seed) * dt * cw * 0.16
-          pt.y += pt.vy * dt
-
-          if (pt.kind === 'ash') {
-            ctx.globalCompositeOperation = p < 0.45 ? 'lighter' : 'source-over'
-            ctx.fillStyle = p < 0.35
-              ? `rgba(255, 150, 45, ${alpha})`
-              : p < 0.7
-                ? `rgba(180, 55, 20, ${alpha})`
-                : `rgba(55, 42, 46, ${alpha * 0.85})`
-            ctx.save()
+        if (hasSourceOverAsh) {
+          for (let i = 0; i < particles.length; i++) {
+            const pt = particles[i]
+            if (pt.kind !== 'ash') continue
+            const p = pt.life / pt.maxLife
+            if (p < 0.45) continue
+            const alpha = 1 - p * p
+            ctx.globalAlpha = p < 0.7 ? alpha : alpha * 0.85
+            ctx.fillStyle = p < 0.7 ? COLOR_ASH_MID : COLOR_ASH_COOL
             ctx.translate(pt.x, pt.y)
             ctx.rotate(pt.seed + t * 5)
             const s = pt.size * (1 - p * 0.4)
             ctx.fillRect(-s * 0.7, -s * 0.4, s * 1.4, s * 0.8)
-            ctx.restore()
-            continue
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
           }
-
-          ctx.globalCompositeOperation = 'lighter'
-          if (pt.kind === 'shield') {
-            ctx.fillStyle = `rgba(114, 239, 221, ${alpha * 0.9})`
-          } else if (pt.kind === 'arcane') {
-            ctx.fillStyle = pt.seed % 2 > 1
-              ? `rgba(185, 120, 255, ${alpha * 0.9})`
-              : `rgba(90, 235, 175, ${alpha * 0.9})`
-          } else if (pt.kind === 'impact') {
-            ctx.fillStyle = `rgba(255, 215, 130, ${alpha * 0.9})`
-          } else if (pt.color === 'black') {
-            ctx.fillStyle = p < 0.3
-              ? `rgba(255, 225, 200, ${alpha})`
-              : `rgba(255, 50, 105, ${alpha * 0.88})`
-          } else {
-            ctx.fillStyle = p < 0.3
-              ? `rgba(255, 245, 195, ${alpha})`
-              : `rgba(255, 125, 20, ${alpha * 0.88})`
-          }
-
-          const radius = pt.size * (pt.kind === 'breath' ? 1 - p * 0.5 : 1 - p * 0.3)
-          ctx.beginPath()
-          ctx.arc(pt.x, pt.y, Math.max(0.8, radius), 0, Math.PI * 2)
-          ctx.fill()
         }
-        ctx.restore()
-        particlesRef.current = aliveParticles
       }
+
+      ctx.globalAlpha = 1
+      ctx.globalCompositeOperation = 'source-over'
 
       const stillActive =
         !reducedMotion &&
         (fires.length > 0 ||
           Boolean(prev?.cells.length) ||
-          particlesRef.current.length > 0 ||
-          ringsRef.current.length > 0 ||
-          pendingRef.current.length > 0)
+          particles.length > 0 ||
+          rings.length > 0 ||
+          pending.length > 0)
 
       if (stillActive) {
         rafRef.current = requestAnimationFrame(renderFrame)
@@ -688,7 +908,6 @@ export function BoardVfxCanvas({ game, preview }: Props) {
         ringsRef.current.length > 0 ||
         pendingRef.current.length > 0
       if (!hasWork) {
-        // Clear any leftover frame
         const { w, h, dpr } = sizeRef.current
         ctx?.setTransform(dpr, 0, 0, dpr, 0, 0)
         ctx?.clearRect(0, 0, w, h)
@@ -714,4 +933,4 @@ export function BoardVfxCanvas({ game, preview }: Props) {
   }, [activeFireCells, preview])
 
   return <canvas ref={canvasRef} className="board-vfx-canvas" aria-hidden="true" />
-}
+})

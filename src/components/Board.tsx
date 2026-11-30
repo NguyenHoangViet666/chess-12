@@ -1,4 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  memo, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode,
+} from 'react'
 import { BOARD_SIZE, FILES, pieceAt, sameSquare, squareName, type Color, type FireEffect, type GameState, type PieceType, type Square } from '../engine/model'
 import { isBurnable, turnsRemaining, type FirePreview } from '../engine/fire'
 import { kingOf } from '../engine/rules'
@@ -18,7 +21,7 @@ interface Props {
   pending?: Square
   hintSquares?: { from: Square | null; to: Square } | null
   onSquare: (square: Square) => void
-  onHover: (square: Square | null) => void
+  onHover?: (square: Square | null) => void
 }
 
 interface BurnGhost {
@@ -28,13 +31,35 @@ interface BurnGhost {
   square: Square
 }
 
-export function Board({ game, selected, destinations, preview, axis, pending, hintSquares, onSquare, onHover }: Props) {
+function resolveSquareButton(target: EventTarget | null): {
+  button: HTMLButtonElement
+  name: string
+  square: Square
+} | null {
+  if (!(target instanceof Element)) return null
+  const button = target.closest<HTMLButtonElement>('button[data-square]')
+  if (!button) return null
+  const name = button.dataset.square
+  const file = Number(button.dataset.file)
+  const rank = Number(button.dataset.rank)
+  if (!name || !Number.isInteger(file) || !Number.isInteger(rank)) return null
+  return { button, name, square: { file, rank } }
+}
+
+export const Board = memo(function Board({
+  game, selected, destinations, preview, axis, pending, hintSquares, onSquare, onHover,
+}: Props) {
   const [focusSquare, setFocusSquare] = useState('A12')
-  const squares = useRef(new Map<string, HTMLButtonElement>())
+  const surfaceRef = useRef<HTMLDivElement>(null)
+  const lastPointerSquareRef = useRef<string | null>(null)
   const spriteRefs = useRef(new Map<string, HTMLDivElement>())
   const shadowRefs = useRef(new Map<string, HTMLDivElement>())
   const prevHistoryLenRef = useRef(game.moveHistory.length)
   const [burnGhosts, setBurnGhosts] = useState<BurnGhost[]>([])
+
+  if (!onHover) {
+    lastPointerSquareRef.current = null
+  }
 
   const currentKing = game.status.kind === 'checkmate' || (game.status.kind === 'active' && game.status.inCheck)
     ? kingOf(game, game.currentPlayer)?.currentSquare : null
@@ -86,9 +111,9 @@ export function Board({ game, selected, destinations, preview, axis, pending, hi
       const sprite = spriteRefs.current.get(turn.action.revivedPieceId)
       sprite?.animate(
         [
-          { transform: 'translateY(26%) scale(0.3)', opacity: 0, filter: 'brightness(2.3) drop-shadow(0 0 12px #52e5a5)' },
+          { transform: 'translateY(26%) scale(0.3)', opacity: 0 },
           { transform: 'translateY(-7%) scale(1.09)', opacity: 1, offset: 0.68 },
-          { transform: 'translateY(0) scale(1)', opacity: 1, filter: 'none' },
+          { transform: 'translateY(0) scale(1)', opacity: 1 },
         ],
         { duration: 440, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
       )
@@ -140,7 +165,7 @@ export function Board({ game, selected, destinations, preview, axis, pending, hi
     return () => window.clearTimeout(timer)
   }, [game.fireState.currentTurnIndex, game.pieces, last])
 
-  function navigate(event: KeyboardEvent<HTMLButtonElement>, square: Square) {
+  function navigate(event: KeyboardEvent<HTMLDivElement>, square: Square) {
     let { file, rank } = square
     switch (event.key) {
       case 'ArrowLeft': file--; break
@@ -157,70 +182,155 @@ export function Board({ game, selected, destinations, preview, axis, pending, hi
       rank: Math.max(0, Math.min(BOARD_SIZE - 1, rank)),
     })
     setFocusSquare(next)
-    squares.current.get(next)?.focus()
+    surfaceRef.current?.querySelector<HTMLButtonElement>(`button[data-square="${next}"]`)?.focus()
+  }
+
+  function handleSurfaceClick(event: MouseEvent<HTMLDivElement>) {
+    const resolved = resolveSquareButton(event.target)
+    if (resolved) onSquare(resolved.square)
+  }
+
+  function handleSurfacePointerOver(event: PointerEvent<HTMLDivElement>) {
+    if (!onHover) {
+      lastPointerSquareRef.current = null
+      return
+    }
+    const resolved = resolveSquareButton(event.target)
+    if (!resolved || resolved.name === lastPointerSquareRef.current) return
+    lastPointerSquareRef.current = resolved.name
+    onHover(resolved.square)
+  }
+
+  function handleSurfaceFocus(event: FocusEvent<HTMLDivElement>) {
+    const resolved = resolveSquareButton(event.target)
+    if (!resolved) return
+    setFocusSquare(resolved.name)
+    onHover?.(resolved.square)
+  }
+
+  function handleSurfaceKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const resolved = resolveSquareButton(event.target)
+    if (resolved) navigate(event, resolved.square)
+  }
+
+  const squareButtons: ReactNode[] = []
+  const hudCells: ReactNode[] = []
+
+  for (const rank of ranks) {
+    for (let file = 0; file < files.length; file++) {
+      const square = { file, rank }
+      const name = squareName(square)
+      const piece = pieceAt(game, square)
+      const legal = destinations.get(name)
+      const projected = previewCells.get(name)
+      const active = activeFire.get(name) ?? []
+      const hasWhiteFire = active.some(({ effect }) => effect.owner === 'white')
+      const hasBlackFire = active.some(({ effect }) => effect.owner === 'black')
+      const imminentFire = active.some(({ remaining }) => remaining === 1)
+      const exposed = Boolean(piece && active.some(({ effect }) => isBurnable(piece, effect.owner) ||
+        (piece.type === 'king' && piece.color !== effect.owner)))
+      const isSelected = sameSquare(selected, square)
+      const isChecked = sameSquare(currentKing, square)
+      const isLast = sameSquare(last?.from, square) || sameSquare(last?.to, square)
+      const isHintFrom = hintSquares ? sameSquare(hintSquares.from, square) : false
+      const isHintTo = hintSquares ? sameSquare(hintSquares.to, square) : false
+
+      const className = [
+        'square', (file + rank) % 2 === 0 ? 'square-dark' : 'square-light',
+        isSelected && 'square-selected', isLast && 'square-last', isChecked && 'square-checked',
+        isHintFrom && 'square-hint-from', isHintTo && 'square-hint-to',
+        active.length > 0 && 'square-burning',
+        hasWhiteFire && 'square-burning-white',
+        hasBlackFire && 'square-burning-black',
+        imminentFire && 'square-burning-imminent',
+        active.length > 1 && 'square-overlap',
+        projected && (canceled ? 'preview-canceled' : 'preview-cone'),
+        axisNames.has(name) && 'guard-axis', sameSquare(pending, square) && 'square-pending',
+      ].filter(Boolean).join(' ')
+
+      const label = [
+        name, piece && `${piece.color} ${piece.type}`, isChecked && 'in check',
+        legal && (legal.captures ? 'legal capture' : 'legal move'),
+        legal?.fireRisk && 'this move loses the piece when fire expires',
+        ...active.map(({ effect, remaining }) =>
+          `${ownerNames[effect.owner]} fire, ${remaining} ${remaining === 1 ? 'turn' : 'turns'} remaining`),
+        exposed && (piece?.type === 'king' ? 'King threatened by active fire' : 'piece at risk from active fire'),
+        projected && (canceled
+          ? projected.effect === 'shielder' ? 'Shielder blocks the entire fire preview' : 'canceled fire preview'
+          : `fire preview${projected.effect === 'threatened' ? ', piece would be exposed' : ''}`),
+      ].filter(Boolean).join(', ')
+
+      squareButtons.push(
+        <button
+          key={name}
+          type="button"
+          className={className}
+          aria-label={label}
+          aria-pressed={isSelected}
+          tabIndex={name === focusSquare ? 0 : -1}
+          data-square={name}
+          data-file={file}
+          data-rank={rank}
+        >
+          {legal && <span className={legal.captures ? 'capture-marker' : 'move-marker'} aria-hidden="true" />}
+        </button>,
+      )
+
+      const showDanger = Boolean(legal?.fireRisk || exposed)
+      const showShielder = projected?.effect === 'shielder'
+      if (active.length || showDanger || showShielder) {
+        hudCells.push(
+          <div
+            key={`hud-${name}`}
+            className="hud-cell"
+            style={{ transform: `translate3d(${file * 100}%, ${(BOARD_SIZE - 1 - rank) * 100}%, 0)` }}
+          >
+            {showDanger && <span className="fire-danger">!</span>}
+            {showShielder && (
+              <span className="preview-shielder">
+                <svg className="hud-shield-icon" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+                  <path d="M6 1 10.5 2.7V5.8C10.5 8.4 8.6 10.2 6 11 3.4 10.2 1.5 8.4 1.5 5.8V2.7L6 1Z" />
+                </svg>
+              </span>
+            )}
+            {active.length > 0 && <span className="square-fire-badges">
+              {active.map(({ effect, remaining }) =>
+                <span key={effect.id} className={`fire-badge fire-badge-${effect.owner}`}>
+                  {effect.owner === 'white' ? 'W' : 'B'}{remaining}
+                </span>)}
+            </span>}
+          </div>,
+        )
+      }
+    }
   }
 
   return <div className="board-layout">
     <div className="rank-labels" aria-hidden="true">{ranks.map(rank => <span key={rank}>{rank + 1}</span>)}</div>
-    <div className="board" role="group" aria-label="12 by 12 chessboard" onPointerLeave={() => onHover(null)}
+    <div
+      className="board"
+      role="group"
+      aria-label="12 by 12 chessboard"
+      onPointerLeave={() => {
+        lastPointerSquareRef.current = null
+        onHover?.(null)
+      }}
       onBlur={event => {
-        if (!event.relatedTarget || !event.currentTarget.contains(event.relatedTarget)) onHover(null)
-      }}>
-      <div className="board-surface">
-        {ranks.flatMap(rank => files.map((_, file) => {
-          const square = { file, rank }
-          const name = squareName(square)
-          const piece = pieceAt(game, square)
-          const legal = destinations.get(name)
-          const projected = previewCells.get(name)
-          const active = activeFire.get(name) ?? []
-          const hasWhiteFire = active.some(({ effect }) => effect.owner === 'white')
-          const hasBlackFire = active.some(({ effect }) => effect.owner === 'black')
-          const imminentFire = active.some(({ remaining }) => remaining === 1)
-          const exposed = piece && active.some(({ effect }) => isBurnable(piece, effect.owner) ||
-            (piece.type === 'king' && piece.color !== effect.owner))
-          const isSelected = sameSquare(selected, square)
-          const isChecked = sameSquare(currentKing, square)
-          const isLast = sameSquare(last?.from, square) || sameSquare(last?.to, square)
-          const isHintFrom = hintSquares ? sameSquare(hintSquares.from, square) : false
-          const isHintTo = hintSquares ? sameSquare(hintSquares.to, square) : false
-          const className = [
-            'square', (file + rank) % 2 === 0 ? 'square-dark' : 'square-light',
-            isSelected && 'square-selected', isLast && 'square-last', isChecked && 'square-checked',
-            isHintFrom && 'square-hint-from', isHintTo && 'square-hint-to',
-            active.length > 0 && 'square-burning',
-            hasWhiteFire && 'square-burning-white',
-            hasBlackFire && 'square-burning-black',
-            imminentFire && 'square-burning-imminent',
-            active.length > 1 && 'square-overlap',
-            projected && (canceled ? 'preview-canceled' : 'preview-cone'),
-            axisNames.has(name) && 'guard-axis', sameSquare(pending, square) && 'square-pending',
-          ].filter(Boolean).join(' ')
-          const label = [
-            name, piece && `${piece.color} ${piece.type}`, isChecked && 'in check',
-            legal && (legal.captures ? 'legal capture' : 'legal move'),
-            legal?.fireRisk && 'this move loses the piece when fire expires',
-            ...active.map(({ effect, remaining }) =>
-              `${ownerNames[effect.owner]} fire, ${remaining} ${remaining === 1 ? 'turn' : 'turns'} remaining`),
-            exposed && (piece?.type === 'king' ? 'King threatened by active fire' : 'piece at risk from active fire'),
-            projected && (canceled
-              ? projected.effect === 'shielder' ? 'Shielder blocks the entire fire preview' : 'canceled fire preview'
-              : `fire preview${projected.effect === 'threatened' ? ', piece would be exposed' : ''}`),
-          ].filter(Boolean).join(', ')
-
-          return <button key={name} type="button" className={className} aria-label={label} aria-pressed={isSelected}
-            tabIndex={name === focusSquare ? 0 : -1} data-square={name}
-            ref={element => {
-              if (element) squares.current.set(name, element)
-              else squares.current.delete(name)
-            }}
-            onFocus={() => { setFocusSquare(name); onHover(square) }}
-            onPointerEnter={() => onHover(square)}
-            onKeyDown={event => navigate(event, square)}
-            onClick={() => onSquare(square)}>
-            {legal && <span className={legal.captures ? 'capture-marker' : 'move-marker'} aria-hidden="true" />}
-          </button>
-        }))}
+        if (!event.relatedTarget || !event.currentTarget.contains(event.relatedTarget)) {
+          lastPointerSquareRef.current = null
+          onHover?.(null)
+        }
+      }}
+    >
+      <div
+        ref={surfaceRef}
+        className="board-surface"
+        onClick={handleSurfaceClick}
+        onPointerOver={handleSurfacePointerOver}
+        onFocus={handleSurfaceFocus}
+        onKeyDown={handleSurfaceKeyDown}
+      >
+        {squareButtons}
       </div>
 
       <div className="pieces-layer" aria-hidden="true">
@@ -279,36 +389,9 @@ export function Board({ game, selected, destinations, preview, axis, pending, hi
       <BoardVfxCanvas game={game} preview={preview} />
 
       <div className="board-hud-layer" aria-hidden="true">
-        {ranks.flatMap(rank => files.map((_, file) => {
-          const square = { file, rank }
-          const name = squareName(square)
-          const piece = pieceAt(game, square)
-          const legal = destinations.get(name)
-          const projected = previewCells.get(name)
-          const active = activeFire.get(name) ?? []
-          const exposed = piece && active.some(({ effect }) => isBurnable(piece, effect.owner) ||
-            (piece.type === 'king' && piece.color !== effect.owner))
-          const showDanger = Boolean(legal?.fireRisk || exposed)
-          const showShielder = projected?.effect === 'shielder'
-          if (!active.length && !showDanger && !showShielder) return null
-
-          return <div
-            key={`hud-${name}`}
-            className="hud-cell"
-            style={{ transform: `translate3d(${file * 100}%, ${(BOARD_SIZE - 1 - rank) * 100}%, 0)` }}
-          >
-            {showDanger && <span className="fire-danger">!</span>}
-            {showShielder && <span className="preview-shielder">◆</span>}
-            {active.length > 0 && <span className="square-fire-badges">
-              {active.map(({ effect, remaining }) =>
-                <span key={effect.id} className={`fire-badge fire-badge-${effect.owner}`}>
-                  {effect.owner === 'white' ? 'W' : 'B'}{remaining}
-                </span>)}
-            </span>}
-          </div>
-        }))}
+        {hudCells}
       </div>
     </div>
     <div className="file-labels" aria-hidden="true">{files.map(file => <span key={file}>{file}</span>)}</div>
   </div>
-}
+})

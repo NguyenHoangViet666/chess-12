@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Board } from './components/Board'
+import { BotEngineHost, type BotHostActions, type HintSquares } from './components/BotEngineHost'
 import { BotPanel } from './components/BotPanel'
+import { createBotTelemetryStore } from './components/botTelemetryStore'
 import { BOT_PROFILES, UI_DIFFICULTIES } from './bot/profiles'
 import { BOT_TURN_MS, type BotDecision, type BotDifficulty } from './bot/protocol'
-import { useBot, useBotHint } from './bot/useBot'
 import { createMatchStats, recordAction, type SideStats } from './selfPlay/stats'
-import { PieceGlyph } from './components/PieceGlyph'
+import { PieceGlyph, PieceGlyphDefs } from './components/PieceGlyph'
 import { agreeDraw, applyAction, claimDraw, createSession, legalActions, undo, updateSession, type Session } from './engine/game'
 import { shielderAxis, type FirePreview } from './engine/fire'
-import { actionFireRisk, actionLanding, dragonPreview, livingNecromancers, resurrectionBlock, simulateAction } from './engine/rules'
+import { actionFireRisk, actionLanding, dragonPreview, livingNecromancers, resurrectionBlock } from './engine/rules'
 import {
   RESURRECTION_LIMIT, RESURRECTION_TYPES, RULESET_VERSION,
   opposite, pieceAt, remainingResurrections, sameSquare, squareName,
@@ -50,6 +51,9 @@ function formatTimeOption(ms: number) {
 }
 type MatchMode = keyof typeof modeNames
 type DialogKind = 'rules' | 'restart' | 'draw' | { mode: MatchMode } | { risk: Action }
+type ConsoleTab = 'moves' | 'engine' | 'graveyard'
+
+const consoleTabOrder: readonly ConsoleTab[] = ['moves', 'engine', 'graveyard']
 
 function rewindIndex(session: Session, mode: MatchMode) {
   if (mode === 'local') return session.past.length - 1
@@ -65,8 +69,10 @@ function rewindIndex(session: Session, mode: MatchMode) {
   return -1
 }
 
-function Icon({ name }: { name: 'undo' | 'restart' | 'book' | 'close' | 'brand' | 'sun' | 'moon' | 'spark' | 'pause' | 'play' }) {
-  const paths = {
+type IconName = 'undo' | 'restart' | 'book' | 'close' | 'brand' | 'sun' | 'moon' | 'spark' | 'pause' | 'play' | 'flame'
+
+function Icon({ name }: { name: IconName }) {
+  const paths: Record<IconName, string> = {
     undo: 'M9 14 4 9l5-5M4 9h9a6 6 0 0 1 0 12h-2',
     restart: 'M3 11a9 9 0 1 1 2.4 7M3 4v7h7',
     book: 'M12 5.5C9 3.5 6 3.5 2.5 5v14c3.5-1.5 6.5-1.5 9.5.5 3-2 6-2 9.5-.5V5C18 3.5 15 3.5 12 5.5Zm0 0v14',
@@ -77,6 +83,7 @@ function Icon({ name }: { name: 'undo' | 'restart' | 'book' | 'close' | 'brand' 
     spark: 'm12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z',
     pause: 'M9 6v12m6-12v12',
     play: 'm8 6 10 6-10 6V6Z',
+    flame: 'M12 2.5c1.5 3.2 4.5 4.7 4.5 8.5a4.5 4.5 0 1 1-9 0c0-2 .9-3.6 2-4.8.4 1.6 1.5 2.4 2.5 2.6-.4-2-.1-4.3 0-6.3Z',
   }
   return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>
@@ -124,16 +131,16 @@ function Dialog({ title, wide = false, onClose, children }: { title: string; wid
 function Rules() {
   return <div className="rules-copy">
     <p className="guide-lead">
-      Share a board locally, challenge the tactical AI engine, or watch two AIs play. White moves first and checkmate wins. <span>Ruleset {RULESET_VERSION}</span>.
+      Share a board locally, play against the AI engine, or watch AI vs AI. White moves first and checkmate wins. <span>Ruleset {RULESET_VERSION}</span>.
     </p>
 
     <div className="guide-units">
-      <article className="guide-card">
-        <div className="guide-card-head">
+      <article className="guide-row">
+        <div className="guide-row-head">
           <span className="guide-glyph"><PieceGlyph type="dragon" color="white" /></span>
           <div>
             <h3>Dragon</h3>
-            <span className="guide-tag">Knight leap · Fire cone</span>
+            <p className="guide-sub">Knight leap, 4-square fire cone</p>
           </div>
         </div>
         <ul>
@@ -143,12 +150,12 @@ function Rules() {
         </ul>
       </article>
 
-      <article className="guide-card">
-        <div className="guide-card-head">
+      <article className="guide-row">
+        <div className="guide-row-head">
           <span className="guide-glyph"><PieceGlyph type="necromancer" color="black" /></span>
           <div>
             <h3>Necromancer</h3>
-            <span className="guide-tag">King step · Resurrection</span>
+            <p className="guide-sub">King step, ally resurrection</p>
           </div>
         </div>
         <ul>
@@ -158,12 +165,12 @@ function Rules() {
         </ul>
       </article>
 
-      <article className="guide-card">
-        <div className="guide-card-head">
+      <article className="guide-row">
+        <div className="guide-row-head">
           <span className="guide-glyph"><PieceGlyph type="shielder" color="white" /></span>
           <div>
             <h3>Shielder</h3>
-            <span className="guide-tag">1–3 line slide · Ward</span>
+            <p className="guide-sub">1–3 line slide, frontal guard &amp; fire ward</p>
           </div>
         </div>
         <ul>
@@ -187,7 +194,7 @@ function Rules() {
   </div>
 }
 
-function Graveyard({ game, color, highlightRevivable = false }: { game: GameState; color: Color; highlightRevivable?: boolean }) {
+const Graveyard = memo(function Graveyard({ game, color, highlightRevivable = false }: { game: GameState; color: Color; highlightRevivable?: boolean }) {
   const ids = game.graveyard[color]
   const necromancers = livingNecromancers(game, color).length
   return <div className="graveyard">
@@ -208,9 +215,9 @@ function Graveyard({ game, color, highlightRevivable = false }: { game: GameStat
       </li>
     })}</ul> : <p className="empty-state graveyard-empty">None</p>}
   </div>
-}
+})
 
-function Quotas({ game }: { game: GameState }) {
+const Quotas = memo(function Quotas({ game }: { game: GameState }) {
   return <details className="quota-panel">
     <summary>Resurrection quotas</summary>
     <table className="match-stats-table" aria-label="Remaining resurrection quota">
@@ -222,7 +229,7 @@ function Quotas({ game }: { game: GameState }) {
       </tr>)}</tbody>
     </table>
   </details>
-}
+})
 
 function FireNotice({ game }: { game: GameState }) {
   const fire = game.moveHistory.at(-1)?.fire
@@ -263,39 +270,47 @@ interface PairedTurn {
   black?: { turn: TurnRecord; plyIndex: number }
 }
 
+interface MoveTag {
+  text: string
+  icon?: 'flame'
+}
+
 const promotionLetters = { queen: 'Q', rook: 'R', bishop: 'B', knight: 'N' } as const
 
-function formatChronicleMove(game: GameState, turn: TurnRecord) {
+function formatMoveRecord(game: GameState, turn: TurnRecord): { coord: string; tags: MoveTag[] } {
   const { action } = turn
   const coord = action.kind === 'resurrect'
     ? (turn.from ? `${squareName(turn.from)} · ${squareName(turn.to)}` : squareName(turn.to))
     : (turn.from ? `${squareName(turn.from)} → ${squareName(turn.to)}` : squareName(turn.to))
 
-  const tags: string[] = []
+  const tags: MoveTag[] = []
   if (action.kind === 'castle') {
-    tags.push(action.side === 'kingSide' ? 'O-O' : 'O-O-O')
+    tags.push({ text: action.side === 'kingSide' ? 'O-O' : 'O-O-O' })
   } else if (action.kind === 'resurrect') {
-    tags.push(`+ ${nameOf(game.pieces[action.revivedPieceId].baseType)}`)
+    tags.push({ text: `+ ${nameOf(game.pieces[action.revivedPieceId].baseType)}` })
   } else if (action.kind === 'move' && action.promotion) {
-    tags.push(`=${promotionLetters[action.promotion]}`)
+    tags.push({ text: `=${promotionLetters[action.promotion]}` })
   } else if (action.kind === 'dragon' && action.fireTiming !== 'none') {
-    if (turn.fire.canceledBy.length > 0) tags.push('🔥 warded')
-    else if (turn.fire.created.length > 0) tags.push(`🔥 ${action.fireTiming === 'before' ? 'pre' : 'post'}`)
-    else tags.push('🔥 —')
+    if (turn.fire.canceledBy.length > 0) tags.push({ icon: 'flame', text: 'warded' })
+    else if (turn.fire.created.length > 0) tags.push({ icon: 'flame', text: action.fireTiming === 'before' ? 'pre' : 'post' })
+    else tags.push({ icon: 'flame', text: '—' })
   }
 
   const normalCaptures = turn.capturedIds.filter(id => !turn.fire.captures.some(victim => victim.pieceId === id))
   for (const id of normalCaptures) {
-    tags.push(`× ${nameOf(game.pieces[id].type)}`)
+    tags.push({ text: `× ${nameOf(game.pieces[id].type)}` })
   }
   if (turn.fire.captures.length > 0) {
-    tags.push(`🔥× ${turn.fire.captures.map(({ pieceId }) => nameOf(game.pieces[pieceId].type)).join(', ')}`)
+    tags.push({
+      icon: 'flame',
+      text: `× ${turn.fire.captures.map(({ pieceId }) => nameOf(game.pieces[pieceId].type)).join(', ')}`,
+    })
   }
 
   return { coord, tags }
 }
 
-function History({ game }: { game: GameState }) {
+const History = memo(function History({ game }: { game: GameState }) {
   const pairs = useMemo(() => {
     const grouped: PairedTurn[] = []
     game.moveHistory.forEach((turn, plyIndex) => {
@@ -313,31 +328,32 @@ function History({ game }: { game: GameState }) {
   }, [game.moveHistory])
   const latestPly = game.moveHistory.length - 1
 
-  return <section className="panel history-panel" aria-labelledby="history-title">
-    <div className="section-heading">
-      <h2 id="history-title">Move chronicle</h2>
-      <span className="count">{game.moveHistory.length}</span>
-    </div>
+  return <div className="history-body">
     {pairs.length
-      ? <ol className="history-list" reversed>
+      ? <ol className="history-list" reversed aria-label="Move list">
         {pairs.map(pair => <li key={`${pair.fullMoveNumber}-${pair.white?.plyIndex ?? pair.black?.plyIndex}`} className="history-pair">
           <span className="history-num">{pair.fullMoveNumber}.</span>
           {[pair.white, pair.black].map((entry, idx) => {
             if (!entry) return <div key={`empty-${idx}`} className="history-ply is-empty" aria-hidden="true">—</div>
-            const { coord, tags } = formatChronicleMove(game, entry.turn)
+            const { coord, tags } = formatMoveRecord(game, entry.turn)
             return <div key={entry.plyIndex} className={`history-ply${entry.plyIndex === latestPly ? ' is-latest' : ''}`}>
               <span className="history-glyph"><PieceGlyph type={entry.turn.pieceType} color={entry.turn.color} /></span>
               <span className="history-move" title={entry.turn.description} aria-label={entry.turn.description}>
                 <span className="history-coord">{coord}</span>
-                {tags.length > 0 && <span className="history-meta">{tags.map((tag, tagIdx) => <span key={tagIdx}>{tag}</span>)}</span>}
+                {tags.length > 0 && <span className="history-meta">{tags.map((tag, tagIdx) => (
+                  <span key={tagIdx} className="history-tag">
+                    {tag.icon === 'flame' && <Icon name="flame" />}
+                    <span>{tag.text}</span>
+                  </span>
+                ))}</span>}
               </span>
             </div>
           })}
         </li>)}
       </ol>
-      : <p className="empty-state">No moves played yet.</p>}
-  </section>
-}
+      : <p className="empty-state console-empty">No moves played yet.</p>}
+  </div>
+})
 
 const spectatorStats = [
   ['Turns played', (side: SideStats) => side.plies],
@@ -348,22 +364,24 @@ const spectatorStats = [
   ['Resurrections', (side: SideStats) => side.resurrections],
 ] as const
 
-function SpectatorStats({ session }: { session: Session }) {
+const SpectatorStats = memo(function SpectatorStats({ session }: { session: Session }) {
   const stats = useMemo(() => {
     const totals = createMatchStats()
     session.past.forEach((before, index) => recordAction(totals, before, session.past[index + 1] ?? session.game))
     return totals
   }, [session])
 
-  return <section className="panel action-panel" aria-labelledby="match-stats-title">
-    <div className="section-heading"><h2 id="match-stats-title">Match stats</h2></div>
+  return <section className="console-subblock" aria-labelledby="match-stats-title">
+    <h2 id="match-stats-title" className="subblock-heading">Match stats</h2>
     <table className="match-stats-table" aria-labelledby="match-stats-title">
       <thead><tr><th scope="col">Activity</th><th scope="col">White</th><th scope="col">Black</th></tr></thead>
       <tbody>{spectatorStats.map(([name, value]) =>
         <tr key={name}><th scope="row">{name}</th><td>{value(stats.white)}</td><td>{value(stats.black)}</td></tr>)}</tbody>
     </table>
   </section>
-}
+})
+
+const EMPTY_AXIS: Square[] = []
 
 export function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -376,7 +394,7 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     const meta = document.querySelector('meta[name="theme-color"]')
-    meta?.setAttribute('content', theme === 'dark' ? '#0d0a11' : '#f3ece1')
+    meta?.setAttribute('content', theme === 'dark' ? '#121418' : '#f6f7f9')
     try {
       localStorage.setItem('chess12-theme', theme)
     } catch {
@@ -387,6 +405,13 @@ export function App() {
   const [session, setSession] = useState(() => createSession())
   const [matchSeq, setMatchSeq] = useState(0)
   const [mode, setMode] = useState<MatchMode>('local')
+  const [consoleTab, setConsoleTab] = useState<ConsoleTab>('moves')
+  const [tabTouched, setTabTouched] = useState(false)
+  const tabRefs = useRef<Record<ConsoleTab, HTMLButtonElement | null>>({
+    moves: null,
+    engine: null,
+    graveyard: null,
+  })
   const [whiteDifficulty, setWhiteDifficulty] = useState<BotDifficulty>('max')
   const [blackDifficulty, setBlackDifficulty] = useState<BotDifficulty>('max')
   const [botTime, setBotTime] = useState(BOT_TURN_MS)
@@ -410,7 +435,13 @@ export function App() {
   const activeBotDifficulty = human ? (botColor === 'white' ? whiteDifficulty : blackDifficulty) : activeDifficulty
   const claims = game.status.kind === 'active' ? game.status.claimable : []
   const canUndo = rewindIndex(session, mode) >= 0
-  const hintCtrl = useBotHint()
+
+  const [telemetryStore] = useState(createBotTelemetryStore)
+  const [hasTelemetry, setHasTelemetry] = useState(false)
+  const [hintThinking, setHintThinking] = useState(false)
+  const [hintSquares, setHintSquares] = useState<HintSquares | null>(null)
+  const botActionsRef = useRef<BotHostActions | null>(null)
+  const retryBot = useCallback(() => botActionsRef.current?.retry(), [])
 
   const onBotDecision = useCallback((position: GameState, decision: BotDecision) => {
     const next = decision.kind === 'play'
@@ -422,54 +453,6 @@ export function App() {
     return true
   }, [])
 
-  const lastBotRef = useRef<{ pvReply: Action | null; forGame: GameState | null }>({ pvReply: null, forGame: null })
-  const bot = useBot(
-    botTurn ? game : null,
-    dialog !== null || (selfPlay && selfPlayPaused),
-    botTime,
-    onBotDecision,
-    undefined,
-    {
-      difficulty: activeBotDifficulty,
-      smartTime: true,
-      useBook: BOT_PROFILES[activeBotDifficulty].useBook,
-      ponderEnabled: Boolean(human && ponderEnabled && BOT_PROFILES[activeBotDifficulty].ponder && (!hintCtrl.hint || hintCtrl.hint.position !== game)),
-      ponderPosition: useMemo(() => {
-        if (!human || !ready || botTurn || dialog !== null) return null
-        const prev = lastBotRef.current
-        if (!prev.pvReply || prev.forGame !== game) return null
-        return applyAction(game, prev.pvReply)
-      }, [botTurn, dialog, game, human, ready]),
-    },
-  )
-
-  useEffect(() => {
-    if (bot.display?.kind === 'complete' && bot.display.analysis.principalVariation.length >= 2) {
-      lastBotRef.current = {
-        pvReply: bot.display.analysis.principalVariation[1],
-        forGame: game,
-      }
-    }
-  }, [bot.display, game])
-
-  useEffect(() => {
-    if (hintCtrl.hint && hintCtrl.hint.position !== game) {
-      hintCtrl.clearHint()
-    }
-  }, [game, hintCtrl])
-
-  const hintSquares = useMemo(() => {
-    if (!showPvHint) return null
-    const activeAnalysis = hintCtrl.hint?.position === game
-      ? hintCtrl.hint.analysis
-      : bot.display && 'analysis' in bot.display && bot.display.position === game
-        ? bot.display.analysis
-        : null
-    const act = activeAnalysis?.decision.kind === 'play' ? activeAnalysis.decision.action : activeAnalysis?.principalVariation[0]
-    if (!act) return null
-    const sim = simulateAction(game, act)
-    return { from: sim.turn.from, to: sim.turn.to }
-  }, [bot.display, game, hintCtrl.hint, showPvHint])
   const allActions = useMemo(() => playerTurn ? legalActions(game) : [], [game, playerTurn])
   const selected = playerTurn && selection ? game.pieces[selection] : undefined
   const options = useMemo(() => allActions.flatMap(action => {
@@ -485,7 +468,26 @@ export function App() {
   const previewAction = pending ?? (hovering?.kind === 'dragon' ? hovering : undefined)
   const preview = selected?.type === 'dragon' && timing !== 'none' && (timing === 'before' || previewAction)
     ? dragonPreview(game, selected, previewAction) : undefined
-  const axis = selected?.type === 'shielder' ? shielderAxis(selected) : []
+  const axis = useMemo(
+    () => (selected?.type === 'shielder' ? shielderAxis(selected) : EMPTY_AXIS),
+    [selected],
+  )
+  const trackHover = Boolean(selected?.type === 'dragon' && timing === 'after' && !pending)
+
+  const hoverCtxRef = useRef({ destinations, hover })
+  hoverCtxRef.current = { destinations, hover }
+  const handleHover = useCallback((square: Square | null) => {
+    const ctx = hoverCtxRef.current
+    if (square === null) {
+      if (ctx.hover !== null) setHover(null)
+      return
+    }
+    if (ctx.destinations.has(squareName(square))) {
+      setHover(prev => (sameSquare(prev, square) ? prev : square))
+    } else if (ctx.hover !== null) {
+      setHover(null)
+    }
+  }, [])
 
   function resetSelection() {
     setSelection(null)
@@ -505,16 +507,19 @@ export function App() {
   }
 
   function openDialog(next: DialogKind) {
-    bot.pause()
-    hintCtrl.clearHint()
+    botActionsRef.current?.pause()
+    botActionsRef.current?.clearHint()
     setDialog(next)
   }
 
   function startMatch(nextMode = mode, { autoPlay = false } = {}) {
-    bot.reset()
-    hintCtrl.clearHint()
+    botActionsRef.current?.reset()
+    botActionsRef.current?.clearHint()
     setMatchSeq(prev => prev + 1)
     setMode(nextMode)
+    if (!tabTouched) {
+      setConsoleTab(nextMode === 'local' ? 'moves' : 'engine')
+    }
     setSelfPlayPaused(nextMode === 'self-play' && !autoPlay)
     setSession(createSession())
     resetSelection()
@@ -528,14 +533,14 @@ export function App() {
   }
 
   function toggleSelfPlay() {
-    if (!selfPlayPaused) bot.pause()
+    if (!selfPlayPaused) botActionsRef.current?.pause()
     setSelfPlayPaused(!selfPlayPaused)
   }
 
   function undoTurn() {
     if (!canUndo) return
-    bot.reset()
-    hintCtrl.clearHint()
+    botActionsRef.current?.reset()
+    botActionsRef.current?.clearHint()
     setMatchSeq(prev => prev + 1)
     if (selfPlay) setSelfPlayPaused(true)
     setSession(previous => {
@@ -568,9 +573,12 @@ export function App() {
     }
   }
 
-  function clickSquare(square: Square) {
-    if (!playerTurn) return
-    const choices = options.filter(option => sameSquare(option.square, square)).map(({ action }) => action)
+  const clickCtxRef = useRef({ playerTurn, options, game, selection, play, select, resetSelection })
+  clickCtxRef.current = { playerTurn, options, game, selection, play, select, resetSelection }
+  const clickSquare = useCallback((square: Square) => {
+    const ctx = clickCtxRef.current
+    if (!ctx.playerTurn) return
+    const choices = ctx.options.filter(option => sameSquare(option.square, square)).map(({ action }) => action)
     const action = choices[0]
     if (action) {
       if (action.kind === 'move' && action.promotion) {
@@ -578,14 +586,14 @@ export function App() {
       } else if (action.kind === 'dragon' && action.fireTiming !== 'none') {
         setPending(action)
       } else {
-        play(action)
+        ctx.play(action)
       }
       return
     }
-    const piece = pieceAt(game, square)
-    if (piece?.color === game.currentPlayer && piece.id !== selection) select(piece)
-    else resetSelection()
-  }
+    const piece = pieceAt(ctx.game, square)
+    if (piece?.color === ctx.game.currentPlayer && piece.id !== ctx.selection) ctx.select(piece)
+    else ctx.resetSelection()
+  }, [])
 
   function changeTiming(choice: DragonFireTiming) {
     setTiming(choice)
@@ -593,12 +601,42 @@ export function App() {
     setHover(null)
   }
 
+  function selectTab(nextTab: ConsoleTab) {
+    setTabTouched(true)
+    setConsoleTab(nextTab)
+  }
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const currentIndex = consoleTabOrder.indexOf(consoleTab)
+    let nextIndex = currentIndex
+    switch (event.key) {
+      case 'ArrowLeft':
+        nextIndex = (currentIndex - 1 + consoleTabOrder.length) % consoleTabOrder.length
+        break
+      case 'ArrowRight':
+        nextIndex = (currentIndex + 1) % consoleTabOrder.length
+        break
+      case 'Home':
+        nextIndex = 0
+        break
+      case 'End':
+        nextIndex = consoleTabOrder.length - 1
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+    const nextTab = consoleTabOrder[nextIndex]
+    setTabTouched(true)
+    setConsoleTab(nextTab)
+    tabRefs.current[nextTab]?.focus()
+  }
+
   const player = colorNames[game.currentPlayer]
   const active = (color: Color) => ready && game.currentPlayer === color
-  const hasTelemetry = Boolean(bot.display || (hintCtrl.hint && hintCtrl.hint.position === game))
+  const capturedTotal = game.graveyard.white.length + game.graveyard.black.length
 
   const seat = (color: Color) => {
-    const necros = livingNecromancers(game, color).length
     const diff = color === 'white' ? whiteDifficulty : blackDifficulty
     const roleLabel = selfPlay || human
       ? color === human
@@ -628,9 +666,6 @@ export function App() {
         <span className={`seat-token token-${color}`} />
         <span className="seat-name">{colorNames[color]}</span>
         {roleLabel && <span className="seat-role">{roleLabel}</span>}
-        <span className="seat-necro" title={`${necros} living Necromancer${necros === 1 ? '' : 's'}`}>
-          Necro {necros}
-        </span>
       </div>
       <div className="seat-status" aria-live={isTurn || status.kind !== 'active' ? 'polite' : undefined}>
         {statusPill}
@@ -639,18 +674,37 @@ export function App() {
   }
 
   return <>
+    <PieceGlyphDefs />
+    <BotEngineHost
+      store={telemetryStore}
+      game={game}
+      resetKey={matchSeq}
+      botPosition={botTurn ? game : null}
+      paused={dialog !== null || (selfPlay && selfPlayPaused)}
+      botTime={botTime}
+      difficulty={activeBotDifficulty}
+      useBook={BOT_PROFILES[activeBotDifficulty].useBook}
+      ponderEnabled={ponderEnabled}
+      showPvHint={showPvHint}
+      human={human}
+      ready={ready}
+      botTurn={botTurn}
+      dialogOpen={dialog !== null}
+      onBotDecision={onBotDecision}
+      onHasTelemetryChange={setHasTelemetry}
+      onHintThinkingChange={setHintThinking}
+      onHintSquaresChange={setHintSquares}
+      actionsRef={botActionsRef}
+    />
     <header className="topbar"><div className="topbar-inner">
       <div className="brand">
         <span className="brand-mark"><Icon name="brand" /></span>
-        <div className="brand-copy">
-          <h1>12×12 Chess</h1>
-          <span className="brand-version">Ruleset {RULESET_VERSION}</span>
-        </div>
+        <h1>12×12 Chess</h1>
       </div>
       <div className="topbar-actions">
         <button type="button" className="control-button theme-button"
           onClick={() => setTheme(prev => prev === 'dark' ? 'light' : 'dark')}
-          aria-label={theme === 'dark' ? 'Switch to Vellum Folio light theme' : 'Switch to Obsidian Chamber dark theme'}>
+          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
           <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
           <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
         </button>
@@ -665,7 +719,8 @@ export function App() {
         <div className="board-area" aria-label="Game board" aria-disabled={!playerTurn || undefined}>
           {seat('black')}
           <Board game={game} selected={selected?.currentSquare} destinations={destinations}
-            preview={preview} axis={axis} pending={pending?.destination} hintSquares={hintSquares} onSquare={clickSquare} onHover={setHover} />
+            preview={preview} axis={axis} pending={pending?.destination} hintSquares={hintSquares}
+            onSquare={clickSquare} onHover={trackHover ? handleHover : undefined} />
           {seat('white')}
         </div>
 
@@ -678,8 +733,11 @@ export function App() {
               <Icon name="restart" /><span>Restart</span>
             </button>
             {playerTurn && <button type="button" className="control-button dock-btn dock-hint"
-              onClick={() => hintCtrl.requestHint(game, Math.max(botTime, 1500), activeDifficulty)}>
-              <Icon name="spark" /><span>{hintCtrl.hint?.status === 'thinking' ? 'Analyzing…' : 'AI Hint'}</span>
+              onClick={() => {
+                if (mode === 'local') setConsoleTab('engine')
+                botActionsRef.current?.requestHint(game, Math.max(botTime, 1500), activeDifficulty)
+              }}>
+              <Icon name="spark" /><span>{hintThinking ? 'Analyzing…' : 'AI Hint'}</span>
             </button>}
             {selfPlay && ready && <button type="button" className="control-button dock-btn dock-pause" onClick={toggleSelfPlay}>
               <Icon name={selfPlayPaused ? 'play' : 'pause'} /><span>{selfPlayPaused ? 'Resume' : 'Pause'}</span>
@@ -700,12 +758,8 @@ export function App() {
         <FireNotice game={game} />
       </section>
 
-      <aside className="console-column" aria-label="Tactical console">
-        <section className="panel setup-panel" aria-labelledby="setup-title">
-          <div className="section-heading setup-heading">
-            <h2 id="setup-title">Match &amp; AI</h2>
-            <span className="setup-mode-caption">{modeNames[mode]}</span>
-          </div>
+      <aside className="console-column" aria-label="Game console">
+        <section className="console-section console-setup" aria-label="Match and AI settings">
           <div className="mode-segmented" role="group" aria-label="Match mode">
             {(Object.keys(modeNames) as MatchMode[]).map(value => (
               <button
@@ -724,7 +778,7 @@ export function App() {
           {mode !== 'local' && <>
             <div className="ai-config-grid">
               {!selfPlay && <label className="field">
-                <span className="eyebrow">AI difficulty</span>
+                <span className="field-label">Difficulty</span>
                 <select value={botColor === 'white' ? whiteDifficulty : blackDifficulty} onChange={event => {
                   const nextDiff = event.currentTarget.value as BotDifficulty
                   if (botColor === 'white') setWhiteDifficulty(nextDiff)
@@ -737,13 +791,13 @@ export function App() {
 
               {selfPlay && <>
                 <label className="field">
-                  <span className="eyebrow">White AI</span>
+                  <span className="field-label">White AI</span>
                   <select value={whiteDifficulty} onChange={event => setWhiteDifficulty(event.currentTarget.value as BotDifficulty)}>
                     {UI_DIFFICULTIES.map(diff => <option key={diff} value={diff}>{BOT_PROFILES[diff].label}</option>)}
                   </select>
                 </label>
                 <label className="field">
-                  <span className="eyebrow">Black AI</span>
+                  <span className="field-label">Black AI</span>
                   <select value={blackDifficulty} onChange={event => setBlackDifficulty(event.currentTarget.value as BotDifficulty)}>
                     {UI_DIFFICULTIES.map(diff => <option key={diff} value={diff}>{BOT_PROFILES[diff].label}</option>)}
                   </select>
@@ -751,9 +805,9 @@ export function App() {
               </>}
 
               <label className={`field${selfPlay ? ' field-span' : ''}`}>
-                <span className="eyebrow">AI time per move</span>
+                <span className="field-label">Move time</span>
                 <select value={botTime} onChange={event => {
-                  bot.pause()
+                  botActionsRef.current?.pause()
                   setBotTime(Number(event.currentTarget.value))
                 }}>
                   {botTimeOptions.map(time => <option key={time} value={time}>{formatTimeOption(time)}</option>)}
@@ -774,16 +828,14 @@ export function App() {
           </>}
         </section>
 
-        {selfPlay ? <SpectatorStats session={session} /> : <section className="panel action-panel" aria-labelledby="actions-title">
-          <div className="section-heading">
-            <h2 id="actions-title">Piece inspector</h2>
-            {selected?.currentSquare && <span className="count mono">{squareName(selected.currentSquare)}</span>}
-          </div>
+        {!selfPlay && <section className="console-section console-inspector" aria-label="Piece actions">
           {selected ? <>
             <div className="selected-detail">
               <span className="action-glyph"><PieceGlyph type={selected.type} color={selected.color} /></span>
-              <div><h3>{nameOf(selected.type)} <span className="mono">{squareName(selected.currentSquare!)}</span></h3>
-                <p>{descriptions[selected.type]}</p></div>
+              <div>
+                <h3>{nameOf(selected.type)} <span className="mono">{squareName(selected.currentSquare!)}</span></h3>
+                <p>{descriptions[selected.type]}</p>
+              </div>
             </div>
             {selected.type === 'dragon' && <>
               <div className="timing-controls" role="group" aria-label="Dragon fire timing">
@@ -835,31 +887,82 @@ export function App() {
                 })}
               </ul> : <p className="empty-state">No allies in your graveyard.</p>}
             </>}
-          </> : <p className="empty-state">{botTurn ? 'Bot is calculating its move…' : ready
-            ? 'Select a piece on the board to inspect moves or abilities.'
+          </> : <p className="empty-state inspector-idle">{botTurn ? 'Bot is calculating its move…' : ready
+            ? 'Select a piece to inspect moves or abilities.'
             : 'Match finished — restart to begin a new game.'}</p>}
         </section>}
 
-        {hasTelemetry && <section className="panel telemetry-panel" aria-label="AI telemetry">
-          <BotPanel
-            display={bot.display}
-            ponder={bot.ponderDisplay}
-            hint={hintCtrl.hint?.position === game ? hintCtrl.hint : null}
-            resetKey={matchSeq}
-            onRetry={bot.retry}
-          />
-        </section>}
+        <div className="console-tablist" role="tablist" aria-label="Console views" onKeyDown={handleTabKeyDown}>
+          <button
+            ref={el => { tabRefs.current.moves = el }}
+            type="button"
+            role="tab"
+            id="tab-moves"
+            className="console-tab"
+            aria-selected={consoleTab === 'moves'}
+            aria-controls="panel-moves"
+            tabIndex={consoleTab === 'moves' ? 0 : -1}
+            onClick={() => selectTab('moves')}
+          >
+            <span>Moves</span>
+            <span className="count">{game.moveHistory.length}</span>
+          </button>
+          <button
+            ref={el => { tabRefs.current.engine = el }}
+            type="button"
+            role="tab"
+            id="tab-engine"
+            className="console-tab"
+            aria-selected={consoleTab === 'engine'}
+            aria-controls="panel-engine"
+            tabIndex={consoleTab === 'engine' ? 0 : -1}
+            onClick={() => selectTab('engine')}
+          >
+            <span>Engine</span>
+            {hasTelemetry && <span className="tab-dot" aria-hidden="true" />}
+          </button>
+          <button
+            ref={el => { tabRefs.current.graveyard = el }}
+            type="button"
+            role="tab"
+            id="tab-graveyard"
+            className="console-tab"
+            aria-selected={consoleTab === 'graveyard'}
+            aria-controls="panel-graveyard"
+            tabIndex={consoleTab === 'graveyard' ? 0 : -1}
+            onClick={() => selectTab('graveyard')}
+          >
+            <span>Graveyard</span>
+            <span className="count">{capturedTotal}</span>
+          </button>
+        </div>
 
-        <History game={game} />
-
-        <section className="panel graveyard-panel" aria-labelledby="graveyard-title">
-          <div className="section-heading"><h2 id="graveyard-title">Graveyards</h2></div>
-          <div className="graveyard-grid">
-            <Graveyard game={game} color="white" highlightRevivable={selected?.type === 'necromancer' && game.currentPlayer === 'white'} />
-            <Graveyard game={game} color="black" highlightRevivable={selected?.type === 'necromancer' && game.currentPlayer === 'black'} />
-          </div>
-          <Quotas game={game} />
-        </section>
+        <div
+          className="console-tabpanel"
+          role="tabpanel"
+          id={`panel-${consoleTab}`}
+          aria-labelledby={`tab-${consoleTab}`}
+          tabIndex={0}
+        >
+          {consoleTab === 'moves' && <History game={game} />}
+          {consoleTab === 'engine' && (
+            <div className="engine-body">
+              {selfPlay && <SpectatorStats session={session} />}
+              {hasTelemetry
+                ? <BotPanel key={matchSeq} store={telemetryStore} onRetry={retryBot} />
+                : <p className="empty-state console-empty">AI telemetry appears once an AI move or AI Hint runs.</p>}
+            </div>
+          )}
+          {consoleTab === 'graveyard' && (
+            <div className="graveyard-body">
+              <div className="graveyard-grid">
+                <Graveyard game={game} color="white" highlightRevivable={selected?.type === 'necromancer' && game.currentPlayer === 'white'} />
+                <Graveyard game={game} color="black" highlightRevivable={selected?.type === 'necromancer' && game.currentPlayer === 'black'} />
+              </div>
+              <Quotas game={game} />
+            </div>
+          )}
+        </div>
       </aside>
     </main>
 
@@ -871,7 +974,7 @@ export function App() {
         <span>{nameOf(action.promotion!)}</span>
       </button>)}</div>
     </Dialog>}
-    {dialog === 'rules' && <Dialog title="Field guide" wide onClose={() => setDialog(null)}><Rules /></Dialog>}
+    {dialog === 'rules' && <Dialog title="Rules" wide onClose={() => setDialog(null)}><Rules /></Dialog>}
     {dialog === 'restart' && <Dialog title="Restart match?" onClose={() => setDialog(null)}>
       <p>The board and move history will return to the starting position.{selfPlay && ' Playback will be paused.'}</p>
       <div className="dialog-actions">

@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useMemo, useState, useSyncExternalStore } from 'react'
 import type { EvaluationTerms } from '../bot/evaluation'
-import { BOT_MATE_SCORE, type BotAnalysis, type BotThinking } from '../bot/protocol'
-import type { BotDisplay } from '../bot/useBot'
+import { BOT_MATE_SCORE, type BotAnalysis } from '../bot/protocol'
 import type { GameState } from '../engine/model'
 import { sameAction, simulateAction } from '../engine/rules'
+import type { BotTelemetryStore } from './botTelemetryStore'
 
 const numberFormat = new Intl.NumberFormat('en')
 const sideNames = { white: 'White', black: 'Black' }
@@ -53,41 +53,16 @@ function whiteWinPercent(score: number, currentPlayer: 'white' | 'black'): numbe
 }
 
 interface BotPanelProps {
-  display: BotDisplay | null
-  ponder?: { position: GameState; thinking: BotThinking | null; analysis: BotAnalysis | null } | null
-  hint?: {
-    position: GameState
-    status: 'thinking' | 'complete' | 'failed'
-    thinking: BotThinking | null
-    analysis: BotAnalysis | null
-    error?: string
-  } | null
-  resetKey?: number
+  store: BotTelemetryStore
   onRetry: () => void
 }
 
-interface RetainedAnalysis {
-  position: GameState
-  analysis: BotAnalysis
-  nodes: number
-  elapsedMs: number
-  nps: number
-}
-
-export function BotPanel({ display, ponder, hint, resetKey = 0, onRetry }: BotPanelProps) {
+export const BotPanel = memo(function BotPanel({ store, onRetry }: BotPanelProps) {
   const [breakdownOpen, setBreakdownOpen] = useState(false)
-  const [prevResetKey, setPrevResetKey] = useState(resetKey)
-  const [retained, setRetained] = useState<RetainedAnalysis | null>(null)
-
-  let activeRetained = retained
-  if (prevResetKey !== resetKey) {
-    setPrevResetKey(resetKey)
-    setRetained(null)
-    activeRetained = null
-  }
+  const { display, ponder, hint, retained } = useSyncExternalStore(store.subscribe, store.getSnapshot)
 
   const activeHint = hint && hint.status !== 'failed' ? hint : null
-  const shownPosition = activeHint ? activeHint.position : display?.position
+  const shownPosition = activeHint ? activeHint.position : (display?.position ?? retained?.position)
   const liveAnalysis = activeHint
     ? activeHint.analysis
     : display && 'analysis' in display
@@ -100,23 +75,13 @@ export function BotPanel({ display, ponder, hint, resetKey = 0, onRetry }: BotPa
       : null
   const liveNodes = Math.max(liveAnalysis?.nodes ?? 0, thinking?.nodes ?? 0)
   const liveElapsed = Math.max(liveAnalysis?.elapsedMs ?? 0, thinking?.elapsedMs ?? 0)
-  const liveNps = liveAnalysis?.nps ?? thinking?.nps ?? (liveElapsed > 0 ? Math.round((liveNodes * 1000) / liveElapsed) : 0)
-
-  useEffect(() => {
-    if (liveAnalysis && shownPosition) {
-      setRetained({
-        position: shownPosition,
-        analysis: liveAnalysis,
-        nodes: liveNodes,
-        elapsedMs: liveElapsed,
-        nps: liveNps,
-      })
-    }
-  }, [liveAnalysis, liveElapsed, liveNodes, liveNps, shownPosition])
+  const liveNps = liveAnalysis?.nps ?? thinking?.nps ?? (
+    liveElapsed > 0 ? Math.round((liveNodes * 1000) / liveElapsed) : 0
+  )
 
   const isPaused = !activeHint && display?.kind === 'paused'
-  const analysis = liveAnalysis ?? activeRetained?.analysis ?? null
-  const analysisPosition = liveAnalysis ? shownPosition : (activeRetained?.position ?? shownPosition)
+  const analysis = liveAnalysis ?? retained?.analysis ?? null
+  const analysisPosition = liveAnalysis ? shownPosition : (retained?.position ?? shownPosition)
   const searched = useMemo(
     () => (analysis && analysisPosition ? searchMoves(analysisPosition, analysis) : null),
     [analysis, analysisPosition],
@@ -133,7 +98,7 @@ export function BotPanel({ display, ponder, hint, resetKey = 0, onRetry }: BotPa
     </div>
   }
 
-  if (isPaused && !activeRetained) {
+  if (isPaused && !retained) {
     return <div className="bot-panel"><p className="bot-status" role="status">AI paused</p></div>
   }
 
@@ -142,9 +107,9 @@ export function BotPanel({ display, ponder, hint, resetKey = 0, onRetry }: BotPa
   const depth = analysis?.depth ?? 0
   const selDepth = analysis?.selDepth ?? 0
   const hasLiveTelemetry = Boolean(liveAnalysis || (!isPaused && thinking))
-  const nodes = hasLiveTelemetry ? liveNodes : (activeRetained?.nodes ?? 0)
-  const elapsed = hasLiveTelemetry ? liveElapsed : (activeRetained?.elapsedMs ?? 0)
-  const nps = hasLiveTelemetry ? liveNps : (activeRetained?.nps ?? 0)
+  const nodes = hasLiveTelemetry ? liveNodes : (retained?.nodes ?? 0)
+  const elapsed = hasLiveTelemetry ? liveElapsed : (retained?.elapsedMs ?? 0)
+  const nps = hasLiveTelemetry ? liveNps : (retained?.nps ?? 0)
   const isThinking = activeHint ? activeHint.status === 'thinking' : display?.kind === 'thinking'
   const evalSideColor = (analysisPosition ?? shownPosition).currentPlayer
   const whitePct = analysis && depth > 0 ? whiteWinPercent(analysis.score, evalSideColor) : 50
@@ -164,21 +129,25 @@ export function BotPanel({ display, ponder, hint, resetKey = 0, onRetry }: BotPa
     : '—'
   const currentSearchDepth = thinking?.currentDepth ?? 0
   const depthValue = isThinking
-    ? `d${Math.max(currentSearchDepth, liveAnalysis?.depth ?? 0, depth)}`
-    : `${depth} ${depth === 1 ? 'ply' : 'plies'}`
-  const depthMeta = isThinking
-    ? (liveAnalysis ? `done d${liveAnalysis.depth}` : currentSearchDepth > 0 ? `searching d${currentSearchDepth}` : activeRetained ? `last d${activeRetained.analysis.depth}` : 'starting')
-    : (selDepth > depth ? `sel d${selDepth}` : analysis?.bookMove ? 'Book line' : isPaused ? 'Paused' : 'Complete')
+    ? `d${Math.max(currentSearchDepth, liveAnalysis?.depth ?? 0, depth)}${selDepth > depth ? `/${selDepth}` : ''}`
+    : selDepth > depth
+      ? `d${depth}/${selDepth}`
+      : `${depth} ${depth === 1 ? 'ply' : 'plies'}`
+
+  const telemetryParts: string[] = [
+    depthValue,
+    `${numberFormat.format(nodes)} nodes`,
+    `${(elapsed / 1000).toFixed(2)}s`,
+  ]
+  if (nps > 0) telemetryParts.push(`${numberFormat.format(nps)}/s`)
+  if (analysis?.ttHitRate !== undefined && analysis.ttHitRate > 0) {
+    telemetryParts.push(`TT ${analysis.ttHitRate.toFixed(0)}%`)
+  }
 
   return <div className="bot-panel">
     <div className="bot-status-row">
       <p className={`bot-status${isThinking ? ' is-live' : ''}`} role="status">{statusLabel}</p>
-      <div className="bot-badges">
-        {analysis?.bookMove && <span className="bot-badge">Book</span>}
-        {analysis?.ttHitRate !== undefined && analysis.ttHitRate > 0 && (
-          <span className="bot-badge bot-badge-muted">TT {analysis.ttHitRate.toFixed(0)}%</span>
-        )}
-      </div>
+      {analysis?.bookMove && <span className="bot-badge">Book</span>}
     </div>
 
     {ponder && !isThinking && !isPaused && !activeHint && (
@@ -191,7 +160,7 @@ export function BotPanel({ display, ponder, hint, resetKey = 0, onRetry }: BotPa
     <div className="eval-section">
       <div className="eval-header">
         <span className="eval-side">W <strong>{whitePct}%</strong></span>
-        <span className="eval-score">{evalValue}</span>
+        <span className="eval-score" title={`Evaluation (${sideNames[evalSideColor]} side)`}>{evalValue}</span>
         <span className="eval-side">B <strong>{100 - whitePct}%</strong></span>
       </div>
       <div className="eval-bar" aria-label={`Position balance: White ${whitePct}%, Black ${100 - whitePct}%`}>
@@ -199,36 +168,17 @@ export function BotPanel({ display, ponder, hint, resetKey = 0, onRetry }: BotPa
       </div>
     </div>
 
-    <div className="bot-kpi-grid" aria-label="Search telemetry">
-      <div className="kpi-cell">
-        <span className="kpi-label">Depth</span>
-        <strong className="kpi-value">{depthValue}</strong>
-        <span className="kpi-sub">{depthMeta}</span>
-      </div>
-      <div className="kpi-cell">
-        <span className="kpi-label">Nodes</span>
-        <strong className="kpi-value">{numberFormat.format(nodes)}</strong>
-        <span className="kpi-sub">{nps > 0 ? `${numberFormat.format(nps)}/s` : '—'}</span>
-      </div>
-      <div className="kpi-cell">
-        <span className="kpi-label">Time</span>
-        <strong className="kpi-value">{(elapsed / 1000).toFixed(2)} s</strong>
-        <span className="kpi-sub">{isThinking ? 'Elapsed' : 'Search time'}</span>
-      </div>
-      <div className="kpi-cell">
-        <span className="kpi-label">Eval ({sideNames[evalSideColor]})</span>
-        <strong className="kpi-value">{evalValue}</strong>
-        <span className="kpi-sub">{analysis?.bookMove ? 'Opening book' : `${sideNames[evalSideColor]} side`}</span>
-      </div>
+    <div className="bot-telemetry-line mono" aria-label="Search telemetry">
+      {telemetryParts.join(' · ')}
     </div>
 
     <div className="bot-best">
-      <span className="eyebrow">{analysis && depth === 0 ? 'Fallback move' : activeHint ? 'Suggested move' : 'Best move'}</span>
+      <span className="bot-section-label">{analysis && depth === 0 ? 'Fallback move' : activeHint ? 'Suggested move' : 'Best move'}</span>
       <strong className="bot-best-move">{searched?.best ?? 'Preparing search'}</strong>
     </div>
 
     <div className="bot-prediction">
-      <span className="eyebrow">Principal variation</span>
+      <span className="bot-section-label">Principal variation</span>
       {depth > 0 && searched?.line.length ? <ol aria-label="Predicted principal variation">
         {searched.line.map((description, index) => <li key={index}>{description}</li>)}
       </ol> : <p className="empty-state">Unavailable</p>}
@@ -252,4 +202,4 @@ export function BotPanel({ display, ponder, hint, resetKey = 0, onRetry }: BotPa
       </table>
     </details>}
   </div>
-}
+})
