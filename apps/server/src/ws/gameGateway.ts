@@ -2,6 +2,7 @@ import {
   ClockPingSchema,
   DrawClaimSchema,
   ErrorCode,
+  MatchChatSchema,
   MatchIdOnlySchema,
   MatchJoinSchema,
   OfferResponseSchema,
@@ -70,8 +71,12 @@ export function attachGameGateway(opts: {
     onDelta: (matchId, delta) => {
       nsp.to(`match:${matchId}`).emit('match.delta', delta)
     },
-    onEnded: (matchId, termination, clocks) => {
-      nsp.to(`match:${matchId}`).emit('match.ended', { termination, clocks })
+    onEnded: (matchId, termination, clocks, ratingDeltas) => {
+      nsp.to(`match:${matchId}`).emit('match.ended', {
+        termination,
+        clocks,
+        ...(ratingDeltas ? { ratingDeltas } : {}),
+      })
     },
     onPresence: (matchId, color, connected, graceExpiresAtEpochMs) => {
       nsp.to(`match:${matchId}`).emit('presence.status', { color, connected, graceExpiresAtEpochMs })
@@ -82,6 +87,9 @@ export function attachGameGateway(opts: {
     },
     onRematchOffer: (matchId, by) => {
       nsp.to(`match:${matchId}`).emit('match.rematch_offered', { by })
+    },
+    onRematchDeclined: matchId => {
+      nsp.to(`match:${matchId}`).emit('match.rematch_declined', {})
     },
     onSettled: () => {
       // Persistence & ratings already settled atomically inside MatchActor
@@ -105,6 +113,19 @@ export function attachGameGateway(opts: {
     const session = socket.data as SocketSessionData
     void socket.join(`user:${session.publicId}`)
 
+    const probeRtt = () => {
+      if (!socket.connected) return
+      const sentAt = Date.now()
+      socket.timeout(4000).emit('clock.probe', (err: unknown) => {
+        if (!err) {
+          session.rttMs = Math.max(0, Math.min(2000, Date.now() - sentAt))
+        }
+      })
+    }
+    probeRtt()
+    const probeTimer = setInterval(probeRtt, 15_000)
+    probeTimer.unref()
+
     socket.on('clock.ping', (raw: unknown) => {
       const parsed = ClockPingSchema.safeParse(raw)
       if (!parsed.success) return
@@ -117,25 +138,36 @@ export function attachGameGateway(opts: {
     socket.on('queue.join', async (raw: unknown) => {
       const parsed = QueueJoinSchema.safeParse(raw)
       if (!parsed.success) return
-      const rating = await opts.repo.getOrCreateRating(session.userId, parsed.data.preset.startsWith('bullet')
+
+      const freshUser = await opts.repo.getUserById(session.userId)
+      const acctType = freshUser?.accountType ?? session.accountType
+      if (parsed.data.rated && acctType === 'guest') {
+        socket.emit('queue.error', {
+          code: ErrorCode.FORBIDDEN,
+          message: 'Registered account required for rated matchmaking.',
+        })
+        return
+      }
+
+      const pool = parsed.data.preset.startsWith('bullet')
         ? 'bullet'
         : parsed.data.preset.startsWith('blitz')
           ? 'blitz'
           : parsed.data.preset.startsWith('rapid')
             ? 'rapid'
-            : 'classical')
-      const user = await opts.repo.getUserById(session.userId)
+            : 'classical'
+      const rating = await opts.repo.getOrCreateRating(session.userId, pool)
       await opts.coord.enqueue({
         userId: session.userId,
         publicId: session.publicId,
-        username: session.username,
-        displayName: session.displayName,
-        accountType: session.accountType,
+        username: freshUser?.username ?? session.username,
+        displayName: freshUser?.displayName ?? session.displayName,
+        accountType: acctType,
         platform: session.platform,
         clientVersion: session.clientVersion,
         elo: rating.elo,
         provisional: rating.provisional,
-        colorBalance: user?.colorBalance ?? 0,
+        colorBalance: freshUser?.colorBalance ?? 0,
         preset: parsed.data.preset,
         rated: parsed.data.rated,
         enqueuedAtMs: Date.now(),
@@ -189,6 +221,14 @@ export function attachGameGateway(opts: {
       session.joinedMatches.add(actor.matchId)
       await broadcastSpectatorCount(actor.matchId)
       socket.emit('match.snapshot', actor.snapshot())
+    })
+
+    socket.on('spectate.leave', async (raw: unknown) => {
+      const parsed = MatchIdOnlySchema.safeParse(raw)
+      if (!parsed.success) return
+      await socket.leave(`match:${parsed.data.matchId}`)
+      session.joinedMatches.delete(parsed.data.matchId)
+      await broadcastSpectatorCount(parsed.data.matchId)
     })
 
     socket.on('match.sync_request', (raw: unknown) => {
@@ -261,6 +301,30 @@ export function attachGameGateway(opts: {
       await opts.matchManager.getActor(parsed.data.matchId)?.resign(session.publicId)
     })
 
+    socket.on('match.abort', async (raw: unknown) => {
+      const parsed = MatchIdOnlySchema.safeParse(raw)
+      if (!parsed.success) return
+      await opts.matchManager.getActor(parsed.data.matchId)?.abortMatch(session.publicId)
+    })
+
+    socket.on('match.chat', async (raw: unknown) => {
+      const parsed = MatchChatSchema.safeParse(raw)
+      if (!parsed.success) return
+      const actor = opts.matchManager.getActor(parsed.data.matchId)
+      if (!actor) return
+      const color = actor.colorForUserPublicId(session.publicId)
+      if (!color && !actor.allowSpectators) return
+      const user = await opts.repo.getUserById(session.userId)
+      nsp.to(`match:${actor.matchId}`).emit('match.chat', {
+        matchId: actor.matchId,
+        userId: session.publicId,
+        displayName: user?.displayName ?? session.displayName,
+        color: color ?? 'spectator',
+        text: parsed.data.text,
+        sentAtEpochMs: Date.now(),
+      })
+    })
+
     socket.on('offer.rematch', async (raw: unknown) => {
       const parsed = MatchIdOnlySchema.safeParse(raw)
       if (!parsed.success) return
@@ -275,7 +339,6 @@ export function attachGameGateway(opts: {
       const res = await actor.respondRematch(session.publicId, parsed.data.accept)
       if (!res.ok || !res.shouldCreate) return
 
-      // Swap colors on rematch
       const newActor = await opts.matchManager.createMatch({
         sourceKind: 'rematch',
         customRoomId: null,
@@ -292,12 +355,12 @@ export function attachGameGateway(opts: {
     })
 
     socket.on('disconnect', async () => {
+      clearInterval(probeTimer)
       await opts.coord.removeFromQueue(session.userId)
       for (const matchId of session.joinedMatches) {
         const actor = opts.matchManager.getActor(matchId)
         if (!actor) continue
         if (actor.colorForUserPublicId(session.publicId)) {
-          // Only mark offline if this user has no other active sockets in the match room
           const sockets = await nsp.in(`match:${matchId}`).fetchSockets()
           const stillHere = sockets.some(s => (s.data as SocketSessionData).publicId === session.publicId && s.id !== socket.id)
           if (!stillHere) {

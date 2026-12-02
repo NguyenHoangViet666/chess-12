@@ -19,21 +19,32 @@ export const MatchClock = memo(function MatchClock({
   const [displayMs, setDisplayMs] = useState(() =>
     clocks ? (color === 'white' ? clocks.whiteMs : clocks.blackMs) : 0,
   )
+  const [abortRemainingSec, setAbortRemainingSec] = useState<number | null>(null)
 
   useEffect(() => {
     if (!clocks) return
     const baseMs = color === 'white' ? clocks.whiteMs : clocks.blackMs
-    const isRunning = !ended && clocks.activeColor === color && clocks.firstMoveDeadlineEpochMs === null
+    const isTurnActive = !ended && clocks.activeColor === color
+    const isClockRunning = isTurnActive && clocks.firstMoveDeadlineEpochMs === null
+    const isAbortCountdown = isTurnActive && clocks.firstMoveDeadlineEpochMs !== null
 
-    if (!isRunning) {
+    if (!isClockRunning && !isAbortCountdown) {
       setDisplayMs(baseMs)
+      setAbortRemainingSec(null)
       return
     }
 
-    const syncedReceivedAt = Date.now()
     const update = () => {
-      const serverElapsed = Math.max(0, Date.now() - syncedReceivedAt)
-      setDisplayMs(Math.max(0, baseMs - serverElapsed))
+      const syncedNow = Date.now() + serverClockOffsetMs
+      if (isAbortCountdown && clocks.firstMoveDeadlineEpochMs !== null) {
+        setDisplayMs(baseMs)
+        const sec = Math.max(0, Math.ceil((clocks.firstMoveDeadlineEpochMs - syncedNow) / 1000))
+        setAbortRemainingSec(sec)
+      } else {
+        setAbortRemainingSec(null)
+        const elapsed = Math.max(0, syncedNow - clocks.serverEpochMs)
+        setDisplayMs(Math.max(0, baseMs - elapsed))
+      }
     }
     update()
     const interval = window.setInterval(update, 100)
@@ -42,14 +53,21 @@ export const MatchClock = memo(function MatchClock({
 
   if (!clocks) return null
 
-  const isRunning = !ended && clocks.activeColor === color
+  const isRunning = !ended && clocks.activeColor === color && clocks.firstMoveDeadlineEpochMs === null
   const isLow = displayMs < 15_000
   return (
-    <span
-      className={`match-clock mono${isRunning ? ' is-running' : ''}${isLow ? ' is-low' : ''}`}
-      aria-label={`${color} clock ${formatClockMs(displayMs)}`}
-    >
-      {formatClockMs(displayMs)}
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      {abortRemainingSec !== null && (
+        <span className="seat-pill seat-abort mono" title="Auto-abort timer if no move is played">
+          Abort {abortRemainingSec}s
+        </span>
+      )}
+      <span
+        className={`match-clock mono${isRunning ? ' is-running' : ''}${isLow ? ' is-low' : ''}`}
+        aria-label={`${color} clock ${formatClockMs(displayMs)}`}
+      >
+        {formatClockMs(displayMs)}
+      </span>
     </span>
   )
 })

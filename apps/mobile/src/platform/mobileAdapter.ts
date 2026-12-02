@@ -11,7 +11,8 @@ const PREF_PREFIX = 'chess12_pref_'
 const memoryPrefs = new Map<string, string>()
 
 export function createMobileAdapter(opts?: { apiBaseUrl?: string; wsBaseUrl?: string }): PlatformAdapter {
-  const defaultOrigin = process.env.EXPO_PUBLIC_API_URL ?? 'http://127.0.0.1:3001'
+  const defaultHost = Platform.OS === 'android' ? 'http://10.0.2.2:3001' : 'http://127.0.0.1:3001'
+  const defaultOrigin = process.env.EXPO_PUBLIC_API_URL ?? defaultHost
   const apiBaseUrl = opts?.apiBaseUrl ?? defaultOrigin
   const wsBaseUrl = opts?.wsBaseUrl ?? (process.env.EXPO_PUBLIC_WS_URL ?? apiBaseUrl)
 

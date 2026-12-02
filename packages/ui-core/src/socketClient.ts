@@ -2,7 +2,8 @@ import { applyAction } from '@chess12/engine/game'
 import type { Action, ClaimableDrawReason, Color } from '@chess12/engine/model'
 import {
   PROTOCOL_VERSION, RULESET_VERSION, type ClockSnapshot,
-  type MatchDelta, type MatchSnapshot, type MatchTermination, type TimeControlPreset,
+  type MatchChatPayload, type MatchDelta, type MatchEndedRatingDeltas,
+  type MatchSnapshot, type MatchTermination, type QueueStatusPayload, type TimeControlPreset,
 } from '@chess12/protocol'
 import { io, type Socket } from 'socket.io-client'
 import type { ChessApiClient } from './apiClient.js'
@@ -31,8 +32,12 @@ export class MatchSocketClient {
   private socket: Socket | null = null
   private pingTimer: TimerHandle | null = null
   private activeMatchId: string | null = null
+  private spectatingMatchId: string | null = null
   private onMatchFoundCb: ((matchId: string) => void) | null = null
   private onRematchCreatedCb: ((matchId: string) => void) | null = null
+  private onQueueStatusCb: ((status: QueueStatusPayload) => void) | null = null
+  private onRoomMatchedCb: ((payload: { roomCode: string; matchId: string }) => void) | null = null
+  private onSocialEventCb: ((payload: { kind: string; data: unknown }) => void) | null = null
 
   constructor(adapter: PlatformAdapter, api: ChessApiClient) {
     this.adapter = adapter
@@ -53,29 +58,66 @@ export class MatchSocketClient {
     }
   }
 
-  async connect(): Promise<void> {
-    if (this.socket?.connected) return
-    useSocketStore.getState().setConnecting()
-    await this.api.ensureGuestSession()
-    const { ticket } = await this.api.getWsTicket()
-
-    if (this.socket) {
-      this.socket.disconnect()
-      this.socket = null
+  onQueueStatus(cb: (status: QueueStatusPayload) => void): () => void {
+    this.onQueueStatusCb = cb
+    return () => {
+      if (this.onQueueStatusCb === cb) this.onQueueStatusCb = null
     }
+  }
 
-    const socket = io(`${this.adapter.wsBaseUrl}/v1/game`, {
-      transports: ['websocket', 'polling'],
-      auth: {
+  onRoomMatched(cb: (payload: { roomCode: string; matchId: string }) => void): () => void {
+    this.onRoomMatchedCb = cb
+    return () => {
+      if (this.onRoomMatchedCb === cb) this.onRoomMatchedCb = null
+    }
+  }
+
+  onSocialEvent(cb: (payload: { kind: string; data: unknown }) => void): () => void {
+    this.onSocialEventCb = cb
+    return () => {
+      if (this.onSocialEventCb === cb) this.onSocialEventCb = null
+    }
+  }
+
+  private async mintFreshHandshakeAuth(): Promise<Record<string, unknown>> {
+    try {
+      await this.api.ensureGuestSession()
+      const { ticket } = await this.api.getWsTicket()
+      return {
         ticket,
         protocolVersion: PROTOCOL_VERSION,
         rulesetVersion: RULESET_VERSION,
         platform: this.adapter.platform,
         clientVersion: this.adapter.clientVersion,
+      }
+    } catch {
+      return {
+        ticket: 'invalid-refresh-failed',
+        protocolVersion: PROTOCOL_VERSION,
+        rulesetVersion: RULESET_VERSION,
+        platform: this.adapter.platform,
+        clientVersion: this.adapter.clientVersion,
+      }
+    }
+  }
+
+  async connect(): Promise<void> {
+    if (this.socket?.connected) return
+    if (this.socket) {
+      this.socket.connect()
+      return
+    }
+    useSocketStore.getState().setConnecting()
+    await this.api.ensureGuestSession()
+
+    const socket = io(`${this.adapter.wsBaseUrl}/v1/game`, {
+      transports: ['websocket', 'polling'],
+      auth: cb => {
+        void this.mintFreshHandshakeAuth().then(payload => cb(payload))
       },
       reconnection: true,
-      reconnectionDelay: 300,
-      reconnectionDelayMax: 15_000,
+      reconnectionDelay: 350,
+      reconnectionDelayMax: 10_000,
     })
 
     this.socket = socket
@@ -98,7 +140,9 @@ export class MatchSocketClient {
       this.startPingLoop()
       if (this.activeMatchId) {
         const seq = useLiveMatchStore.getState().snapshot?.seq
-        socket.emit('match.join', { matchId: this.activeMatchId, lastKnownSeq: seq })
+        socket.emit('match.join', { matchId: this.activeMatchId, ...(seq !== undefined ? { lastKnownSeq: seq } : {}) })
+      } else if (this.spectatingMatchId) {
+        socket.emit('spectate.join', { matchId: this.spectatingMatchId })
       }
     })
 
@@ -120,14 +164,30 @@ export class MatchSocketClient {
       useSocketStore.getState().setClockMetrics(Math.round(rtt), Math.round(offset))
     })
 
+    socket.on('clock.probe', (ack?: unknown) => {
+      if (typeof ack === 'function') (ack as () => void)()
+    })
+
     socket.on('clock.sync', (payload: { matchId: string; clocks: ClockSnapshot }) => {
       if (useLiveMatchStore.getState().matchId === payload.matchId) {
         useLiveMatchStore.getState().syncClocks(payload.clocks)
       }
     })
 
+    socket.on('queue.status', (payload: QueueStatusPayload) => {
+      this.onQueueStatusCb?.(payload)
+    })
+
     socket.on('match.found', (payload: { matchId: string }) => {
       this.onMatchFoundCb?.(payload.matchId)
+    })
+
+    socket.on('room.matched', (payload: { roomCode: string; matchId: string }) => {
+      this.onRoomMatchedCb?.(payload)
+    })
+
+    socket.on('social.event', (payload: { kind: string; data: unknown }) => {
+      this.onSocialEventCb?.(payload)
     })
 
     socket.on('match.snapshot', (snapshot: MatchSnapshot) => {
@@ -179,12 +239,22 @@ export class MatchSocketClient {
       useLiveMatchStore.getState().setRematchOffer(payload.by)
     })
 
+    socket.on('match.rematch_declined', () => {
+      useLiveMatchStore.getState().setRematchDeclined(true)
+    })
+
     socket.on('match.rematch_created', (payload: { matchId: string }) => {
       this.onRematchCreatedCb?.(payload.matchId)
     })
 
-    socket.on('match.ended', (payload: { termination: MatchTermination; clocks?: ClockSnapshot }) => {
-      useLiveMatchStore.getState().setTermination(payload.termination, payload.clocks)
+    socket.on('match.chat', (payload: MatchChatPayload) => {
+      if (useLiveMatchStore.getState().matchId === payload.matchId) {
+        useLiveMatchStore.getState().addChatMessage(payload)
+      }
+    })
+
+    socket.on('match.ended', (payload: { termination: MatchTermination; clocks?: ClockSnapshot; ratingDeltas?: MatchEndedRatingDeltas | null }) => {
+      useLiveMatchStore.getState().setTermination(payload.termination, payload.clocks, payload.ratingDeltas ?? null)
     })
   }
 
@@ -207,19 +277,32 @@ export class MatchSocketClient {
   }
 
   joinMatch(matchId: string, lastKnownSeq?: number): void {
+    this.spectatingMatchId = null
     this.activeMatchId = matchId
     this.socket?.emit('match.join', { matchId, ...(lastKnownSeq !== undefined ? { lastKnownSeq } : {}) })
   }
 
   spectateMatch(matchId: string): void {
-    this.activeMatchId = matchId
+    this.activeMatchId = null
+    this.spectatingMatchId = matchId
     this.socket?.emit('spectate.join', { matchId })
   }
 
+  leaveSpectate(matchId: string): void {
+    if (this.spectatingMatchId === matchId) this.spectatingMatchId = null
+    this.socket?.emit('spectate.leave', { matchId })
+  }
+
+  clearActiveMatch(): void {
+    this.activeMatchId = null
+    this.spectatingMatchId = null
+  }
+
   requestSync(): void {
-    if (!this.activeMatchId) return
+    const id = this.activeMatchId ?? this.spectatingMatchId
+    if (!id) return
     const seq = useLiveMatchStore.getState().snapshot?.seq ?? 0
-    this.socket?.emit('match.sync_request', { matchId: this.activeMatchId, lastKnownSeq: seq })
+    this.socket?.emit('match.sync_request', { matchId: id, lastKnownSeq: seq })
   }
 
   submitAction(action: Action): boolean {
@@ -277,11 +360,21 @@ export class MatchSocketClient {
     this.socket?.emit('match.resign', { matchId })
   }
 
+  abortMatch(matchId: string): void {
+    this.socket?.emit('match.abort', { matchId })
+  }
+
   offerRematch(matchId: string): void {
     this.socket?.emit('offer.rematch', { matchId })
   }
 
   respondRematch(matchId: string, accept: boolean): void {
     this.socket?.emit('offer.rematch_response', { matchId, accept })
+  }
+
+  sendChat(matchId: string, text: string): void {
+    const trimmed = text.trim()
+    if (!trimmed) return
+    this.socket?.emit('match.chat', { matchId, text: trimmed })
   }
 }

@@ -10,6 +10,7 @@ import {
   RULESET_VERSION,
   type ClockSnapshot,
   type MatchDelta,
+  type MatchEndedRatingDeltas,
   type MatchSnapshot,
   type MatchTermination,
   type PlayerSummary,
@@ -21,10 +22,11 @@ import type { FairPlayTelemetryTracker } from '../fairplay/telemetry.js'
 
 export interface MatchActorCallbacks {
   onDelta: (matchId: string, delta: MatchDelta) => void
-  onEnded: (matchId: string, termination: MatchTermination, clocks: ClockSnapshot) => void
+  onEnded: (matchId: string, termination: MatchTermination, clocks: ClockSnapshot, ratingDeltas: MatchEndedRatingDeltas | null) => void
   onPresence: (matchId: string, color: Color, connected: boolean, graceExpiresAtEpochMs: number | null) => void
   onDrawOffer: (matchId: string, by: Color | null) => void
   onRematchOffer: (matchId: string, by: Color) => void
+  onRematchDeclined: (matchId: string) => void
   onSettled: (matchId: string, whiteUserId: number, blackUserId: number, termination: MatchTermination) => void
 }
 
@@ -88,6 +90,7 @@ export class MatchActor {
   private chain: Promise<void> = Promise.resolve()
 
   private clockTimeoutTimer: NodeJS.Timeout | null = null
+  private rematchTimer: NodeJS.Timeout | null = null
   private disconnectTimers: Record<Color, NodeJS.Timeout | null> = { white: null, black: null }
 
   private readonly repo: Repository
@@ -106,6 +109,9 @@ export class MatchActor {
     players: { white: PlayerSummary; black: PlayerSummary }
     timeControl: TimeControl
     initialState?: GameState
+    initialWhiteMs?: number
+    initialBlackMs?: number
+    initialSeq?: number
     repo: Repository
     telemetry: FairPlayTelemetryTracker
     callbacks: MatchActorCallbacks
@@ -126,10 +132,12 @@ export class MatchActor {
 
     this.gameState = opts.initialState ?? createGame()
     this.currentHash = stateHash(this.gameState)
-    this.whiteMs = opts.timeControl.initialMs
-    this.blackMs = opts.timeControl.initialMs
+    this.seq = opts.initialSeq ?? this.gameState.moveHistory.length
+    this.whiteMs = opts.initialWhiteMs ?? opts.timeControl.initialMs
+    this.blackMs = opts.initialBlackMs ?? opts.timeControl.initialMs
     this.turnStartedMonoMs = nowMonoMs()
-    this.firstMoveDeadlineEpochMs = Date.now() + opts.timeControl.firstMoveAbortMs
+    this.firstMoveDeadlineEpochMs =
+      this.gameState.moveHistory.length < 2 ? Date.now() + opts.timeControl.firstMoveAbortMs : null
 
     this.armTurnTimer()
   }
@@ -545,13 +553,34 @@ export class MatchActor {
     })
   }
 
+  async abortMatch(userPublicId: string): Promise<{ ok: boolean; error?: string }> {
+    return this.enqueue(async () => {
+      const color = this.colorForUserPublicId(userPublicId)
+      if (!color) return { ok: false, error: ErrorCode.FORBIDDEN }
+      if (this.termination) return { ok: false, error: ErrorCode.MATCH_ENDED }
+      if (this.gameState.moveHistory.length >= 2) {
+        return { ok: false, error: ErrorCode.ILLEGAL_ACTION }
+      }
+      await this.finishWith({ kind: 'aborted', reason: 'host_cancelled' })
+      return { ok: true }
+    })
+  }
+
   async offerRematch(userPublicId: string): Promise<{ ok: boolean; error?: string }> {
     return this.enqueue(async () => {
       const color = this.colorForUserPublicId(userPublicId)
       if (!color) return { ok: false, error: ErrorCode.FORBIDDEN }
       if (!this.termination) return { ok: false, error: ErrorCode.INVALID_ACTION }
+      if (this.rematchTimer) clearTimeout(this.rematchTimer)
       this.pendingRematchBy = color
       this.cb.onRematchOffer(this.matchId, color)
+      this.rematchTimer = setTimeout(() => {
+        if (this.pendingRematchBy === color) {
+          this.pendingRematchBy = null
+          this.cb.onRematchDeclined(this.matchId)
+        }
+      }, 30_000)
+      this.rematchTimer.unref()
       return { ok: true }
     })
   }
@@ -566,7 +595,14 @@ export class MatchActor {
       if (!this.termination || !this.pendingRematchBy || this.pendingRematchBy === color) {
         return { ok: false, error: ErrorCode.INVALID_ACTION }
       }
+      if (this.rematchTimer) {
+        clearTimeout(this.rematchTimer)
+        this.rematchTimer = null
+      }
       this.pendingRematchBy = null
+      if (!accept) {
+        this.cb.onRematchDeclined(this.matchId)
+      }
       return { ok: true, shouldCreate: accept }
     })
   }
@@ -587,7 +623,7 @@ export class MatchActor {
     }
 
     const clocks = this.liveClockSnapshot()
-    await this.repo.settleMatch({
+    const settled = await this.repo.settleMatch({
       matchId: this.dbMatchId,
       whiteUserId: this.whiteDbUserId,
       blackUserId: this.blackDbUserId,
@@ -599,6 +635,27 @@ export class MatchActor {
       blackClockMs: this.blackMs,
       finalStateHashHex: this.currentHash,
     })
+
+    const ratingDeltas: MatchEndedRatingDeltas | null =
+      settled &&
+      settled.isRated &&
+      settled.whiteEloBefore != null &&
+      settled.whiteEloAfter != null &&
+      settled.blackEloBefore != null &&
+      settled.blackEloAfter != null
+        ? {
+            white: {
+              before: settled.whiteEloBefore,
+              after: settled.whiteEloAfter,
+              delta: settled.whiteEloAfter - settled.whiteEloBefore,
+            },
+            black: {
+              before: settled.blackEloBefore,
+              after: settled.blackEloAfter,
+              delta: settled.blackEloAfter - settled.blackEloBefore,
+            },
+          }
+        : null
 
     for (const color of ['white', 'black'] as const) {
       const uid = this.dbUserIdForColor(color)
@@ -615,11 +672,22 @@ export class MatchActor {
             sampleCount: evalRes.sampleCount,
           },
         })
+        await this.repo.logAuditEvent({
+          targetUserId: uid,
+          matchId: this.dbMatchId,
+          eventCategory: 'moderation',
+          eventAction: 'fair_play_timing_flagged',
+          payload: {
+            suspicionScore: evalRes.suspicionScore,
+            meanMs: evalRes.meanMs,
+            stdDevMs: evalRes.stdDevMs,
+          },
+        })
       }
     }
     this.telemetry.clearMatch(this.matchId)
 
-    this.cb.onEnded(this.matchId, termination, clocks)
+    this.cb.onEnded(this.matchId, termination, clocks, ratingDeltas)
     this.cb.onSettled(this.matchId, this.whiteDbUserId, this.blackDbUserId, termination)
   }
 
@@ -627,6 +695,10 @@ export class MatchActor {
     if (this.clockTimeoutTimer) {
       clearTimeout(this.clockTimeoutTimer)
       this.clockTimeoutTimer = null
+    }
+    if (this.rematchTimer) {
+      clearTimeout(this.rematchTimer)
+      this.rematchTimer = null
     }
     for (const c of ['white', 'black'] as const) {
       if (this.disconnectTimers[c]) {

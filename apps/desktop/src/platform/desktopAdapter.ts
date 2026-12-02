@@ -30,8 +30,9 @@ export function parseDesktopDeepLink(rawUrl: string): string | null {
 
 export function createDesktopAdapter(): PlatformAdapter {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}
-  const apiBaseUrl = env.VITE_API_BASE_URL ?? 'http://127.0.0.1:3001'
-  const wsBaseUrl = env.VITE_WS_BASE_URL ?? apiBaseUrl
+  const inTauri = Boolean(getTauriInvoke())
+  const apiBaseUrl = env.VITE_API_BASE_URL ?? (inTauri ? 'http://127.0.0.1:3001' : '')
+  const wsBaseUrl = env.VITE_WS_BASE_URL ?? (inTauri ? 'http://127.0.0.1:3001' : window.location.origin)
 
   return {
     platform: 'desktop',
@@ -81,6 +82,9 @@ export function createDesktopAdapter(): PlatformAdapter {
       else window.localStorage.setItem(`${PREF_PREFIX}${key}`, value)
     },
     async notifyTurn(title, body) {
+      if (typeof document !== 'undefined' && document.hasFocus() && !document.hidden) {
+        return
+      }
       const invoke = getTauriInvoke()
       if (invoke) {
         try {

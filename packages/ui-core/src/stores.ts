@@ -2,7 +2,8 @@ import { applyAction, createGame } from '@chess12/engine/game'
 import type { Action, Color, GameState } from '@chess12/engine/model'
 import { stateHash } from '@chess12/engine/verify'
 import type {
-  ClockSnapshot, MatchDelta, MatchSnapshot, MatchTermination, PlatformKind,
+  ClockSnapshot, MatchChatPayload, MatchDelta, MatchEndedRatingDeltas,
+  MatchSnapshot, MatchTermination, PlatformKind,
 } from '@chess12/protocol'
 import { create } from 'zustand'
 import type { BoardThemeId, ThemeMode, VfxTier } from './themes.js'
@@ -15,6 +16,9 @@ export interface AuthUser {
   accountType: 'guest' | 'registered'
   platform: PlatformKind
   elo?: number
+  avatarUrl?: string | null
+  countryCode?: string | null
+  preferredLocale?: string
 }
 
 interface AuthStoreState {
@@ -103,6 +107,9 @@ interface LiveMatchStoreState {
   clocks: ClockSnapshot | null
   lastHashMismatchSeq: number | null
   toast: string | null
+  ratingDeltas: MatchEndedRatingDeltas | null
+  rematchDeclined: boolean
+  chatMessages: MatchChatPayload[]
   hydrateSnapshot: (snapshot: MatchSnapshot) => void
   beginOptimistic: (pending: PendingActionState, nextGame: GameState) => void
   applyServerDelta: (delta: MatchDelta, myColor: Color | null) => { hashMismatch: boolean }
@@ -112,8 +119,10 @@ interface LiveMatchStoreState {
   setPresence: (color: Color, connected: boolean, graceExpiresAtEpochMs: number | null) => void
   setDrawOffer: (by: Color | null) => void
   setRematchOffer: (by: Color | null) => void
+  setRematchDeclined: (declined: boolean) => void
   setSpectatorCount: (count: number) => void
-  setTermination: (termination: MatchTermination, clocks?: ClockSnapshot) => void
+  setTermination: (termination: MatchTermination, clocks?: ClockSnapshot, ratingDeltas?: MatchEndedRatingDeltas | null) => void
+  addChatMessage: (msg: MatchChatPayload) => void
   setPremove: (action: Action | null) => void
   clearToast: () => void
   resetMatch: () => void
@@ -131,6 +140,9 @@ export const useLiveMatchStore = create<LiveMatchStoreState>((set, get) => ({
   clocks: null,
   lastHashMismatchSeq: null,
   toast: null,
+  ratingDeltas: null,
+  rematchDeclined: false,
+  chatMessages: [],
 
   hydrateSnapshot: snapshot =>
     set({
@@ -141,6 +153,7 @@ export const useLiveMatchStore = create<LiveMatchStoreState>((set, get) => ({
       pendingAction: null,
       clocks: snapshot.clocks,
       lastHashMismatchSeq: null,
+      rematchDeclined: false,
     }),
 
   beginOptimistic: (pending, nextGame) =>
@@ -247,7 +260,14 @@ export const useLiveMatchStore = create<LiveMatchStoreState>((set, get) => ({
 
   setRematchOffer: by =>
     set(state => ({
+      rematchDeclined: false,
       snapshot: state.snapshot ? { ...state.snapshot, pendingRematchBy: by } : null,
+    })),
+
+  setRematchDeclined: rematchDeclined =>
+    set(state => ({
+      rematchDeclined,
+      snapshot: state.snapshot ? { ...state.snapshot, pendingRematchBy: null } : null,
     })),
 
   setSpectatorCount: count =>
@@ -255,12 +275,13 @@ export const useLiveMatchStore = create<LiveMatchStoreState>((set, get) => ({
       snapshot: state.snapshot ? { ...state.snapshot, spectatorCount: count } : null,
     })),
 
-  setTermination: (termination, clocks) =>
+  setTermination: (termination, clocks, ratingDeltas = null) =>
     set(state => ({
       clocks: clocks ?? state.clocks,
       premove: null,
       optimisticGame: null,
       pendingAction: null,
+      ratingDeltas: ratingDeltas ?? state.ratingDeltas,
       snapshot: state.snapshot
         ? {
             ...state.snapshot,
@@ -268,6 +289,11 @@ export const useLiveMatchStore = create<LiveMatchStoreState>((set, get) => ({
             clocks: clocks ?? state.snapshot.clocks,
           }
         : null,
+    })),
+
+  addChatMessage: msg =>
+    set(state => ({
+      chatMessages: [...state.chatMessages.slice(-49), msg],
     })),
 
   setPremove: premove => set({ premove }),
@@ -283,5 +309,8 @@ export const useLiveMatchStore = create<LiveMatchStoreState>((set, get) => ({
       clocks: null,
       lastHashMismatchSeq: null,
       toast: null,
+      ratingDeltas: null,
+      rematchDeclined: false,
+      chatMessages: [],
     }),
 }))

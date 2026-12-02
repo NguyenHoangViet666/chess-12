@@ -209,7 +209,13 @@ export class ChessApiClient {
   async upgradeGuest(username: string, email: string, password: string): Promise<AuthResponse> {
     const res = await this.request<AuthResponse>('/api/v1/auth/upgrade', {
       method: 'POST',
-      body: JSON.stringify({ method: 'email', username, email, password }),
+      body: JSON.stringify({
+        method: 'email',
+        username,
+        email,
+        password,
+        platform: this.adapter.platform,
+      }),
     })
     useAuthStore.getState().setSession(res.accessToken, res.user)
     return res
@@ -230,6 +236,23 @@ export class ChessApiClient {
     useAuthStore.getState().clearSession()
   }
 
+  async updateProfile(opts: {
+    displayName?: string
+    avatarUrl?: string | null
+    countryCode?: string | null
+    preferredLocale?: string
+  }): Promise<{ user: AuthUser }> {
+    const res = await this.request<{ user: AuthUser }>('/api/v1/me', {
+      method: 'PATCH',
+      body: JSON.stringify(opts),
+    })
+    const cur = useAuthStore.getState()
+    if (cur.accessToken && cur.user) {
+      cur.setSession(cur.accessToken, { ...cur.user, ...res.user })
+    }
+    return res
+  }
+
   async getWsTicket(): Promise<{ ticket: string; expiresAtEpochMs: number }> {
     return this.request('/api/v1/ws/ticket', { method: 'POST', body: '{}' })
   }
@@ -240,25 +263,40 @@ export class ChessApiClient {
 
   async createRoom(opts: {
     preset?: TimeControlPreset
+    customInitialMs?: number
+    customIncrementMs?: number
     hostColorPref?: 'white' | 'black' | 'random'
     visibility?: 'public_lobby' | 'link_only' | 'friends_only' | 'password'
+    password?: string
     rated?: boolean
     allowSpectators?: boolean
   } = {}): Promise<RoomSummary> {
     return this.request('/api/v1/rooms', {
       method: 'POST',
-      body: JSON.stringify(opts),
+      body: JSON.stringify({ ...opts, platform: this.adapter.platform }),
     })
+  }
+
+  async cancelRoom(roomCode: string): Promise<{ ok: true }> {
+    return this.request(`/api/v1/rooms/${encodeURIComponent(roomCode)}`, { method: 'DELETE' })
   }
 
   async getRoom(roomCode: string): Promise<RoomSummary> {
     return this.request(`/api/v1/rooms/${encodeURIComponent(roomCode)}`)
   }
 
-  async joinRoom(roomCode: string, asSpectator = false): Promise<{ matchId: string; role: 'white' | 'black' | 'spectator' }> {
+  async joinRoom(
+    roomCode: string,
+    asSpectator = false,
+    password?: string,
+  ): Promise<{ matchId: string; role: 'white' | 'black' | 'spectator' }> {
     return this.request(`/api/v1/rooms/${encodeURIComponent(roomCode)}/join`, {
       method: 'POST',
-      body: JSON.stringify({ asSpectator }),
+      body: JSON.stringify({
+        asSpectator,
+        ...(password ? { password } : {}),
+        platform: this.adapter.platform,
+      }),
     })
   }
 
@@ -274,8 +312,8 @@ export class ChessApiClient {
     return this.request(`/api/v1/matches/${encodeURIComponent(matchId)}/replay`)
   }
 
-  async getMyMatches(): Promise<{ matches: unknown[] }> {
-    return this.request('/api/v1/me/matches')
+  async getMyMatches(limit = 30, offset = 0): Promise<{ matches: unknown[]; hasMore?: boolean }> {
+    return this.request(`/api/v1/me/matches?limit=${limit}&offset=${offset}`)
   }
 
   async getLeaderboard(pool = 'rapid'): Promise<{ entries: unknown[] }> {
@@ -284,6 +322,92 @@ export class ChessApiClient {
 
   async getProfile(userId: string): Promise<unknown> {
     return this.request(`/api/v1/users/${encodeURIComponent(userId)}`)
+  }
+
+  async getRatingHistory(userId: string, pool = 'rapid'): Promise<{ history: unknown[] }> {
+    return this.request(`/api/v1/users/${encodeURIComponent(userId)}/rating-history?pool=${encodeURIComponent(pool)}`)
+  }
+
+  async registerPushToken(opts: {
+    provider: 'fcm' | 'apns' | 'webpush'
+    tokenOrEndpoint: string
+    webpushP256dh?: string
+    webpushAuth?: string
+  }): Promise<{ ok: true }> {
+    const deviceId = await this.adapter.getOrCreateDeviceId()
+    return this.request('/api/v1/me/push-tokens', {
+      method: 'POST',
+      body: JSON.stringify({ ...opts, platform: this.adapter.platform, deviceId }),
+    })
+  }
+
+  async listFriends(): Promise<{
+    friends: Array<{ userId: string; username: string; displayName: string; elo: number; status: string }>
+    incoming: Array<{ friendshipId: number; userId: string; username: string; displayName: string }>
+    outgoing: Array<{ friendshipId: number; userId: string; username: string; displayName: string }>
+  }> {
+    return this.request('/api/v1/friends')
+  }
+
+  async sendFriendRequest(targetUsername: string): Promise<{ ok: true; status: string }> {
+    return this.request('/api/v1/friends/request', {
+      method: 'POST',
+      body: JSON.stringify({ targetUsername }),
+    })
+  }
+
+  async respondFriendRequest(friendshipId: number, accept: boolean): Promise<{ ok: true }> {
+    return this.request(`/api/v1/friends/${friendshipId}/respond`, {
+      method: 'POST',
+      body: JSON.stringify({ accept }),
+    })
+  }
+
+  async removeFriend(userPublicId: string): Promise<{ ok: true }> {
+    return this.request(`/api/v1/friends/${encodeURIComponent(userPublicId)}`, { method: 'DELETE' })
+  }
+
+  async listBlocked(): Promise<{ blocked: Array<{ userId: string; username: string; displayName: string; reason: string | null }> }> {
+    return this.request('/api/v1/blocks')
+  }
+
+  async blockUser(targetUserId: string, reason?: string): Promise<{ ok: true }> {
+    return this.request('/api/v1/blocks', {
+      method: 'POST',
+      body: JSON.stringify({ targetUserId, reason }),
+    })
+  }
+
+  async unblockUser(targetUserId: string): Promise<{ ok: true }> {
+    return this.request(`/api/v1/blocks/${encodeURIComponent(targetUserId)}`, { method: 'DELETE' })
+  }
+
+  async listInvitations(): Promise<{
+    invitations: Array<{
+      id: number
+      roomCode: string
+      inviterDisplayName: string
+      inviterUserId: string
+      preset: string
+      rated: boolean
+      createdAt: string
+    }>
+  }> {
+    return this.request('/api/v1/invitations')
+  }
+
+  async sendRoomInvite(roomCode: string, inviteeUserId: string): Promise<{ ok: true }> {
+    return this.request(`/api/v1/rooms/${encodeURIComponent(roomCode)}/invite`, {
+      method: 'POST',
+      body: JSON.stringify({ inviteeUserId }),
+    })
+  }
+
+  async respondRoomInvite(inviteId: number, accept: boolean): Promise<{ ok: true; matchId?: string; roomCode?: string }> {
+    return this.request(`/api/v1/invitations/${inviteId}/respond`, {
+      method: 'POST',
+      body: JSON.stringify({ accept }),
+    })
   }
 
   async fileReport(matchId: string, reportedUserId: string, category: string, description?: string): Promise<{ ok: true }> {

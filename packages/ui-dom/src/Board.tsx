@@ -27,6 +27,7 @@ interface Props {
   pending?: Square
   hintSquares?: { from: Square | null; to: Square } | null
   premoveSquares?: { from: Square; to: Square } | null
+  premoveColor?: Color | null
   vfxTier?: VfxTier
   vfxRef?: React.Ref<BoardVfxHandle>
   onSquare: (square: Square) => void
@@ -65,6 +66,7 @@ export const Board = memo(function Board({
   pending,
   hintSquares,
   premoveSquares,
+  premoveColor,
   vfxTier = 'full',
   vfxRef,
   onSquare,
@@ -252,7 +254,8 @@ export const Board = memo(function Board({
     const resolved = resolveSquareButton(event.target)
     if (!resolved) return
     const piece = pieceAt(game, resolved.square)
-    if (!piece || piece.color !== game.currentPlayer) return
+    const canDragPiece = piece && (piece.color === game.currentPlayer || piece.color === premoveColor)
+    if (!canDragPiece) return
 
     dragStateRef.current = {
       pointerId: event.pointerId,

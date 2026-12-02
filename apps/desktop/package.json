@@ -15,6 +15,7 @@
     "@chess12/ui-core": "workspace:*",
     "@chess12/ui-dom": "workspace:*",
     "@chess12/web": "workspace:*",
+    "@tauri-apps/api": "^2.2.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

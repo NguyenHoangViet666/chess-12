@@ -125,14 +125,56 @@ describe('Cross-platform authoritative server integration', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ displayName: 'WebPlayer', platform: 'desktop', deviceId: 'dev-web-1' }),
     })
-    const p1 = (await p1Res.json()) as { accessToken: string; user: { userId: string } }
+    const p1Guest = (await p1Res.json()) as { accessToken: string; user: { userId: string } }
 
-    const p2Res = await fetch(`${baseUrl}/api/v1/auth/guest`, {
+    // Guest is blocked from creating rated rooms (403 FORBIDDEN)
+    const guestRatedRoomRes = await fetch(`${baseUrl}/api/v1/rooms`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${p1Guest.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        preset: 'rapid_10_5',
+        hostColorPref: 'white',
+        visibility: 'link_only',
+        rated: true,
+        allowSpectators: true,
+      }),
+    })
+    expect(guestRatedRoomRes.status).toBe(403)
+
+    // Register / upgrade both players to play rated matches with real Elo deltas
+    const up1Res = await fetch(`${baseUrl}/api/v1/auth/upgrade`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${p1Guest.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        method: 'email',
+        username: 'web_rated_p1',
+        email: 'web_rated_p1@example.com',
+        password: 'SuperSecurePassword!123',
+        platform: 'desktop',
+      }),
+    })
+    expect(up1Res.status).toBe(200)
+    const p1 = (await up1Res.json()) as { accessToken: string; user: { userId: string } }
+
+    const p2GuestRes = await fetch(`${baseUrl}/api/v1/auth/guest`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ displayName: 'AndroidPlayer', platform: 'android', deviceId: 'dev-and-1' }),
     })
-    const p2 = (await p2Res.json()) as { accessToken: string; user: { userId: string } }
+    const p2Guest = (await p2GuestRes.json()) as { accessToken: string; user: { userId: string } }
+    const up2Res = await fetch(`${baseUrl}/api/v1/auth/upgrade`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${p2Guest.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        method: 'email',
+        username: 'and_rated_p2',
+        email: 'and_rated_p2@example.com',
+        password: 'SuperSecurePassword!123',
+        platform: 'android',
+      }),
+    })
+    expect(up2Res.status).toBe(200)
+    const p2 = (await up2Res.json()) as { accessToken: string; user: { userId: string } }
 
     // Host (White) creates Crockford custom room
     const roomRes = await fetch(`${baseUrl}/api/v1/rooms`, {
@@ -144,17 +186,18 @@ describe('Cross-platform authoritative server integration', () => {
         visibility: 'link_only',
         rated: true,
         allowSpectators: true,
+        platform: 'desktop',
       }),
     })
     expect(roomRes.status).toBe(201)
     const room = (await roomRes.json()) as { roomCode: string }
     expect(room.roomCode).toHaveLength(8)
 
-    // Android guest joins via lowercased Crockford code with hyphen & ambiguous char normalization check
+    // Android player joins via lowercased Crockford code with hyphen & ambiguous char normalization check
     const joinRes = await fetch(`${baseUrl}/api/v1/rooms/${room.roomCode.toLowerCase()}/join`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${p2.accessToken}`, 'Content-Type': 'application/json' },
-      body: '{}',
+      body: JSON.stringify({ platform: 'android' }),
     })
     expect(joinRes.status).toBe(200)
     const { matchId, role } = (await joinRes.json()) as { matchId: string; role: string }
@@ -234,12 +277,14 @@ describe('Cross-platform authoritative server integration', () => {
       expect(reDelta.seq).toBe(1)
 
       // Black resigns -> rated match settles cleanly
-      const endedWhite = waitForEvent<{ termination: MatchTermination }>(s1, 'match.ended')
+      const endedWhite = waitForEvent<{ termination: MatchTermination; ratingDeltas?: { white: { delta: number }; black: { delta: number } } }>(s1, 'match.ended')
       const endedBlack = waitForEvent<{ termination: MatchTermination }>(s2Re, 'match.ended')
       s2Re.emit('match.resign', { matchId })
       const [endW, endB] = await Promise.all([endedWhite, endedBlack])
       expect(endW.termination.kind).toBe('resignation')
       expect(endB.termination).toEqual(endW.termination)
+      expect(endW.ratingDeltas?.white.delta).toBeGreaterThan(0)
+      expect(endW.ratingDeltas?.black.delta).toBeLessThan(0)
 
       // Check leaderboard & replay verification
       const replayRes = await fetch(`${baseUrl}/api/v1/matches/${matchId}/replay`)
@@ -303,5 +348,174 @@ describe('Cross-platform authoritative server integration', () => {
       sA.disconnect()
       sB.disconnect()
     }
+  })
+
+  it('enforces guest queue rated guard, room password/cancel, social friendships/blocks, and profile updates', async () => {
+    const [u1Res, u2Res, strangerRes] = await Promise.all([
+      fetch(`${baseUrl}/api/v1/auth/guest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ displayName: 'SocialOne', platform: 'web', deviceId: 'soc-1' }),
+      }),
+      fetch(`${baseUrl}/api/v1/auth/guest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ displayName: 'SocialTwo', platform: 'android', deviceId: 'soc-2' }),
+      }),
+      fetch(`${baseUrl}/api/v1/auth/guest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ displayName: 'Stranger', platform: 'desktop', deviceId: 'soc-3' }),
+      }),
+    ])
+    const u1 = (await u1Res.json()) as { accessToken: string; user: { userId: string } }
+    const u2 = (await u2Res.json()) as { accessToken: string; user: { userId: string } }
+    const stranger = (await strangerRes.json()) as { accessToken: string; user: { userId: string } }
+
+    // 1. Guest rejected from rated matchmaking queue
+    const sGuest = await connectPlayerSocket(baseUrl, u1.accessToken, 'web')
+    try {
+      const qErrP = waitForEvent<{ code: string }>(sGuest, 'queue.error')
+      sGuest.emit('queue.join', { preset: 'blitz_5_3', rated: true })
+      const qErr = await qErrP
+      expect(qErr.code).toBe(ErrorCode.FORBIDDEN)
+    } finally {
+      sGuest.disconnect()
+    }
+
+    // 2. Profile patch + rating history
+    const patchRes = await fetch(`${baseUrl}/api/v1/me`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${u1.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName: 'CaptainOne', countryCode: 'VN' }),
+    })
+    expect(patchRes.status).toBe(200)
+    const patched = (await patchRes.json()) as { user: { displayName: string; countryCode?: string } }
+    expect(patched.user.displayName).toBe('CaptainOne')
+    expect(patched.user.countryCode).toBe('VN')
+
+    // 3. Password room & DELETE cancel
+    const pwRoomRes = await fetch(`${baseUrl}/api/v1/rooms`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u1.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        preset: 'rapid_10_5',
+        hostColorPref: 'random',
+        visibility: 'password',
+        password: 'secret-chess-pass',
+        rated: false,
+        allowSpectators: true,
+        platform: 'web',
+      }),
+    })
+    expect(pwRoomRes.status).toBe(201)
+    const pwRoom = (await pwRoomRes.json()) as { roomCode: string }
+
+    const wrongPwRes = await fetch(`${baseUrl}/api/v1/rooms/${pwRoom.roomCode}/join`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u2.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'wrong' }),
+    })
+    expect(wrongPwRes.status).toBe(403)
+
+    const cancelRes = await fetch(`${baseUrl}/api/v1/rooms/${pwRoom.roomCode}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${u1.accessToken}` },
+    })
+    expect(cancelRes.status).toBe(200)
+
+    // 4. Friendship + friends_only room enforcement (requires username; upgrade u2)
+    const up2 = await fetch(`${baseUrl}/api/v1/auth/upgrade`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u2.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        method: 'email',
+        username: 'social_two',
+        email: 'social_two@example.com',
+        password: 'SuperSecurePassword!123',
+        platform: 'android',
+      }),
+    })
+    expect(up2.status).toBe(200)
+
+    const freqRes = await fetch(`${baseUrl}/api/v1/friends/request`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u1.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetUsername: 'social_two' }),
+    })
+    expect(freqRes.status).toBe(200)
+
+    const listU2 = await fetch(`${baseUrl}/api/v1/friends`, {
+      headers: { Authorization: `Bearer ${u2.accessToken}` },
+    })
+    expect(listU2.status).toBe(200)
+    const friendsOverview = (await listU2.json()) as {
+      incoming: Array<{ friendshipId: number; user: { userId: string } }>
+    }
+    expect(friendsOverview.incoming.length).toBeGreaterThan(0)
+    const friendshipId = friendsOverview.incoming[0]!.friendshipId
+
+    const frespRes = await fetch(`${baseUrl}/api/v1/friends/${friendshipId}/respond`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u2.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accept: true }),
+    })
+    expect(frespRes.status).toBe(200)
+
+    const friendsOnlyRes = await fetch(`${baseUrl}/api/v1/rooms`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u1.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        preset: 'blitz_5_3',
+        hostColorPref: 'white',
+        visibility: 'friends_only',
+        rated: false,
+        allowSpectators: true,
+        platform: 'web',
+      }),
+    })
+    expect(friendsOnlyRes.status).toBe(201)
+    const foRoom = (await friendsOnlyRes.json()) as { roomCode: string }
+
+    const strangerJoin = await fetch(`${baseUrl}/api/v1/rooms/${foRoom.roomCode}/join`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${stranger.accessToken}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+    expect(strangerJoin.status).toBe(403)
+
+    const friendJoin = await fetch(`${baseUrl}/api/v1/rooms/${foRoom.roomCode}/join`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u2.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform: 'android' }),
+    })
+    expect(friendJoin.status).toBe(200)
+
+    // 5. Block user prevents room joining even via link_only
+    const blkRes = await fetch(`${baseUrl}/api/v1/blocks`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u1.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetUserId: stranger.user.userId }),
+    })
+    expect(blkRes.status).toBe(200)
+    const openRoomRes = await fetch(`${baseUrl}/api/v1/rooms`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${u1.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        preset: 'blitz_5_3',
+        hostColorPref: 'white',
+        visibility: 'link_only',
+        rated: false,
+        allowSpectators: true,
+        platform: 'web',
+      }),
+    })
+    const openRoom = (await openRoomRes.json()) as { roomCode: string }
+    const blockedJoin = await fetch(`${baseUrl}/api/v1/rooms/${openRoom.roomCode}/join`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${stranger.accessToken}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+    expect(blockedJoin.status).toBe(403)
   })
 })

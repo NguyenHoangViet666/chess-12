@@ -165,6 +165,7 @@ export const UpgradeAccountRequestSchema = z.object({
   email: z.string().trim().email().max(255).optional(),
   password: z.string().min(10).max(128).optional(),
   oauthToken: z.string().min(4).max(2048).optional(),
+  platform: PlatformKindSchema.optional(),
 }).strict()
 
 export const RefreshRequestSchema = z.object({
@@ -180,12 +181,64 @@ export const CreateRoomRequestSchema = z.object({
   password: z.string().min(3).max(64).optional(),
   rated: z.boolean().default(false),
   allowSpectators: z.boolean().default(true),
+  platform: PlatformKindSchema.optional(),
 }).strict()
 
 export const JoinRoomRequestSchema = z.object({
   asSpectator: z.boolean().optional(),
   password: z.string().max(64).optional(),
+  platform: PlatformKindSchema.optional(),
 }).strict()
+
+export const UpdateProfileRequestSchema = z.object({
+  displayName: z.string().trim().min(2).max(48).optional(),
+  avatarUrl: z.string().trim().url().max(512).nullable().optional(),
+  countryCode: z.string().trim().length(2).toUpperCase().nullable().optional(),
+  preferredLocale: z.string().trim().min(2).max(16).optional(),
+}).strict()
+
+export const FriendRequestSchema = z.object({
+  targetUsername: z.string().trim().min(2).max(32),
+}).strict()
+
+export const RespondFriendSchema = z.object({
+  accept: z.boolean(),
+}).strict()
+
+export const BlockUserSchema = z.object({
+  targetUserId: z.string().min(1).max(64),
+  reason: z.string().trim().max(255).optional(),
+}).strict()
+
+export const SendRoomInviteSchema = z.object({
+  inviteeUserId: z.string().min(1).max(64),
+}).strict()
+
+export const MatchChatSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  text: z.string().trim().min(1).max(200),
+}).strict()
+
+export interface MatchEndedRatingDeltas {
+  white: { before: number; after: number; delta: number }
+  black: { before: number; after: number; delta: number }
+}
+
+export interface QueueStatusPayload {
+  preset: Exclude<z.infer<typeof TimeControlPresetSchema>, 'custom'>
+  rated: boolean
+  elapsedMs: number
+  ratingWindow: number
+}
+
+export interface MatchChatPayload {
+  matchId: string
+  userId: string
+  displayName: string
+  color: 'white' | 'black' | 'spectator'
+  text: string
+  sentAtEpochMs: number
+}
 
 export const RegisterPushTokenSchema = z.object({
   provider: z.enum(['fcm', 'apns', 'webpush']),

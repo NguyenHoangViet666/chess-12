@@ -45,6 +45,17 @@ describe('@chess12/ui-core', () => {
     expect(committed).toHaveLength(0)
   })
 
+  it('allows premove selection during opponent turn when enabled', () => {
+    const game = createGame()
+    const premoves: unknown[] = []
+    let state = INITIAL_SELECTION_STATE
+    // Black tries to premove G10 (file 6, rank 9) -> G9 (file 6, rank 8) while White to move
+    state = resolveSquareTap(game, state, { file: 6, rank: 9 }, false, 'black', () => undefined, true, p => premoves.push(p))
+    expect(state.selectedId).toBe('black-G10')
+    state = resolveSquareTap(game, state, { file: 6, rank: 8 }, false, 'black', () => undefined, true, p => premoves.push(p))
+    expect(premoves).toHaveLength(1)
+  })
+
   it('exports all 9 piece geometries and dark/light palettes', () => {
     expect(Object.keys(PIECE_GEOMETRY)).toHaveLength(9)
     expect(UI_PALETTES.dark.bg).toBe('#121418')

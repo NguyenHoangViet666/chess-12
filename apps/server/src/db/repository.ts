@@ -10,7 +10,7 @@ import {
   type SessionPlatform,
   type TimeControl,
 } from '@chess12/protocol'
-import { and, asc, desc, eq, inArray, isNull, or } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNull, or } from 'drizzle-orm'
 import { drizzle, type MySql2Database } from 'drizzle-orm/mysql2'
 import mysql, { type Pool } from 'mysql2/promise'
 import { generateRoomCode } from '../auth/roomCode.js'
@@ -23,6 +23,8 @@ export interface UserRecord {
   publicId: string
   username: string
   displayName: string
+  avatarUrl?: string | null
+  countryCode?: string | null
   accountType: 'guest' | 'registered'
   role: 'player' | 'moderator' | 'admin'
   status: 'active' | 'restricted' | 'suspended' | 'banned' | 'deleted'
@@ -75,6 +77,7 @@ export interface RoomRecord {
   publicId: string
   roomCode: string
   hostUserId: number
+  hostPlatform: PlatformKind
   guestUserId: number | null
   visibility: 'public_lobby' | 'link_only' | 'friends_only' | 'password'
   passwordHash: string | null
@@ -89,6 +92,17 @@ export interface RoomRecord {
   matchPublicId: string | null
   expiresAt: Date
   createdAt: Date
+}
+
+export interface RecoverableMatchRecord {
+  match: MatchRecord
+  roomCode: string | null
+  whitePlayer: PlayerSummary
+  blackPlayer: PlayerSummary
+  coreState: Omit<GameState, 'moveHistory' | 'repetitionHistory'>
+  moves: Array<{ plyIndex: number; action: Action; whiteClockMs: number; blackClockMs: number }>
+  whiteClockMs: number
+  blackClockMs: number
 }
 
 export interface MatchRecord {
@@ -229,6 +243,13 @@ export interface Repository {
   }): Promise<UserRecord>
   getUserById(userId: number): Promise<UserRecord | null>
   getUserByPublicId(publicId: string): Promise<UserRecord | null>
+  getUserByUsername(username: string): Promise<UserRecord | null>
+  updateUserProfile(userId: number, opts: {
+    displayName?: string
+    avatarUrl?: string | null
+    countryCode?: string | null
+    preferredLocale?: string
+  }): Promise<UserRecord | null>
   softDeleteUser(userId: number): Promise<void>
   createSession(opts: {
     userId: number
@@ -247,9 +268,12 @@ export interface Repository {
   revokeSessionByHash(tokenHash: Buffer, reason: string): Promise<void>
   revokeAllUserSessions(userId: number, reason: string): Promise<void>
   getOrCreateRating(userId: number, pool: RatingPool): Promise<RatingRecord>
+  getUserRatingsAllPools(userId: number): Promise<Record<'bullet' | 'blitz' | 'rapid' | 'classical', RatingRecord>>
+  getRatingHistory(userId: number, pool: RatingPool, limit?: number): Promise<Array<{ matchId: number; eloBefore: number; eloAfter: number; eloDelta: number; createdAt: Date }>>
   getPlayerSummary(userId: number, pool: RatingPool, platform: PlatformKind): Promise<PlayerSummary>
   createRoom(opts: {
     hostUserId: number
+    hostPlatform?: PlatformKind
     visibility: 'public_lobby' | 'link_only' | 'friends_only' | 'password'
     passwordHash: string | null
     hostColorPref: 'white' | 'black' | 'random'
@@ -260,6 +284,7 @@ export interface Repository {
     timeControlIncMs: number
   }): Promise<RoomRecord>
   getRoomByCode(roomCode: string): Promise<RoomRecord | null>
+  cancelRoom(roomCode: string, hostUserId: number): Promise<boolean>
   listPublicRooms(): Promise<Array<RoomRecord & { hostDisplayName: string }>>
   createMatch(opts: {
     publicId: string
@@ -282,7 +307,49 @@ export interface Repository {
   settleMatch(input: SettleMatchInput): Promise<MatchRecord | null>
   getMatchByPublicId(publicId: string): Promise<MatchRecord | null>
   getMatchMoves(matchId: number): Promise<Array<{ plyIndex: number; action: Action; whiteClockMs: number; blackClockMs: number; notation: string; positionHashHex: string }>>
-  listUserMatches(userId: number, limit?: number): Promise<MatchRecord[]>
+  listUserMatches(userId: number, limit?: number, offset?: number): Promise<MatchRecord[]>
+  listUserMatchesEnriched(userId: number, limit?: number, offset?: number): Promise<{
+    matches: Array<{
+      matchId: string
+      status: string
+      result: string | null
+      terminationReason: string | null
+      rated: boolean
+      ratingPool: RatingPool
+      totalPlies: number
+      myColor: Color
+      opponent: { userId: string; username: string; displayName: string }
+      eloDelta: number | null
+      startedAt: string
+      endedAt: string | null
+    }>
+    hasMore: boolean
+  }>
+  listRecoverableMatches(): Promise<RecoverableMatchRecord[]>
+  sendFriendRequest(requesterId: number, addresseeId: number): Promise<{ ok: boolean; status: string }>
+  respondFriendRequest(friendshipId: number, responderId: number, accept: boolean): Promise<boolean>
+  removeFriend(userA: number, userB: number): Promise<void>
+  listFriendsOverview(userId: number): Promise<{
+    friends: Array<{ userId: string; username: string; displayName: string; elo: number; status: string }>
+    incoming: Array<{ friendshipId: number; userId: string; username: string; displayName: string }>
+    outgoing: Array<{ friendshipId: number; userId: string; username: string; displayName: string }>
+  }>
+  areFriends(userA: number, userB: number): Promise<boolean>
+  blockUser(blockerId: number, blockedId: number, reason?: string): Promise<void>
+  unblockUser(blockerId: number, blockedId: number): Promise<void>
+  listBlocked(blockerId: number): Promise<Array<{ userId: string; username: string; displayName: string; reason: string | null }>>
+  isBlockedEitherWay(userA: number, userB: number): Promise<boolean>
+  createRoomInvitation(roomId: number, inviterId: number, inviteeId: number): Promise<number>
+  respondRoomInvitation(inviteId: number, inviteeId: number, accept: boolean): Promise<{ roomCode: string; inviterId: number } | null>
+  listInvitations(inviteeId: number): Promise<Array<{ id: number; roomCode: string; inviterDisplayName: string; inviterUserId: string; preset: string; rated: boolean; createdAt: string }>>
+  logAuditEvent(opts: {
+    actorUserId?: number | null
+    targetUserId?: number | null
+    matchId?: number | null
+    eventCategory: 'report' | 'moderation' | 'auth_security' | 'match_admin' | 'rating_adjust'
+    eventAction: string
+    payload: Record<string, unknown>
+  }): Promise<void>
   listLeaderboard(pool: RatingPool, limit?: number): Promise<Array<{ userId: string; username: string; displayName: string; elo: number; rd: number; gamesPlayed: number; wins: number; provisional: boolean }>>
   upsertPushToken(opts: {
     userId: number
@@ -315,9 +382,15 @@ export class InMemoryRepository implements Repository {
   private readonly identities = new Map<number, IdentityRecord>()
   private readonly sessions = new Map<string, SessionRecord>()
   private readonly ratings = new Map<string, RatingRecord>()
+  private readonly ratingHistoryList: Array<{ userId: number; matchId: number; ratingPool: RatingPool; eloBefore: number; eloAfter: number; eloDelta: number; createdAt: Date }> = []
   private readonly rooms = new Map<number, RoomRecord>()
   private readonly matches = new Map<number, MatchRecord>()
   private readonly moves = new Map<number, Array<{ plyIndex: number; action: Action; whiteClockMs: number; blackClockMs: number; notation: string; positionHashHex: string }>>()
+  private readonly snapshots = new Map<number, Array<{ plyIndex: number; coreState: Omit<GameState, 'moveHistory' | 'repetitionHistory'>; whiteClockMs: number; blackClockMs: number; isFinal: boolean }>>()
+  private readonly friendships = new Map<number, { id: number; requesterId: number; addresseeId: number; status: 'pending' | 'accepted' | 'declined' }>()
+  private readonly blocks = new Map<string, { blockerId: number; blockedId: number; reason: string | null }>()
+  private readonly invites = new Map<number, { id: number; roomId: number; inviterId: number; inviteeId: number; status: 'pending' | 'accepted' | 'declined' | 'cancelled'; createdAt: Date }>()
+  private readonly auditLogs: Array<Record<string, unknown>> = []
   private readonly reports: Array<Record<string, unknown>> = []
   private readonly fairPlayCases: Array<Record<string, unknown>> = []
   private readonly pushTokens = new Map<string, Record<string, unknown>>()
@@ -454,6 +527,27 @@ export class InMemoryRepository implements Repository {
     return null
   }
 
+  async getUserByUsername(username: string) {
+    const needle = username.trim().toLowerCase()
+    for (const u of this.users.values()) {
+      if (u.username.toLowerCase() === needle && u.status !== 'deleted') return u
+    }
+    return null
+  }
+
+  async updateUserProfile(
+    userId: number,
+    opts: { displayName?: string; avatarUrl?: string | null; countryCode?: string | null; preferredLocale?: string },
+  ) {
+    const u = await this.getUserById(userId)
+    if (!u) return null
+    if (opts.displayName !== undefined) u.displayName = opts.displayName
+    if (opts.avatarUrl !== undefined) u.avatarUrl = opts.avatarUrl
+    if (opts.countryCode !== undefined) u.countryCode = opts.countryCode
+    if (opts.preferredLocale !== undefined) u.preferredLocale = opts.preferredLocale
+    return u
+  }
+
   async softDeleteUser(userId: number) {
     const u = this.users.get(userId)
     if (u) {
@@ -561,6 +655,23 @@ export class InMemoryRepository implements Repository {
     return rec
   }
 
+  async getUserRatingsAllPools(userId: number) {
+    const [bullet, blitz, rapid, classical] = await Promise.all([
+      this.getOrCreateRating(userId, 'bullet'),
+      this.getOrCreateRating(userId, 'blitz'),
+      this.getOrCreateRating(userId, 'rapid'),
+      this.getOrCreateRating(userId, 'classical'),
+    ])
+    return { bullet, blitz, rapid, classical }
+  }
+
+  async getRatingHistory(userId: number, pool: RatingPool, limit = 30) {
+    return this.ratingHistoryList
+      .filter(h => h.userId === userId && h.ratingPool === pool)
+      .slice(-limit)
+      .reverse()
+  }
+
   async getPlayerSummary(userId: number, pool: RatingPool, platform: PlatformKind): Promise<PlayerSummary> {
     const u = (await this.getUserById(userId))!
     const r = await this.getOrCreateRating(userId, pool)
@@ -577,6 +688,7 @@ export class InMemoryRepository implements Repository {
 
   async createRoom(opts: {
     hostUserId: number
+    hostPlatform?: PlatformKind
     visibility: 'public_lobby' | 'link_only' | 'friends_only' | 'password'
     passwordHash: string | null
     hostColorPref: 'white' | 'black' | 'random'
@@ -596,6 +708,7 @@ export class InMemoryRepository implements Repository {
       publicId: generateUuid(),
       roomCode,
       hostUserId: opts.hostUserId,
+      hostPlatform: opts.hostPlatform ?? 'web',
       guestUserId: null,
       visibility: opts.visibility,
       passwordHash: opts.passwordHash,
@@ -618,6 +731,13 @@ export class InMemoryRepository implements Repository {
   async getRoomByCode(roomCode: string) {
     const found = [...this.rooms.values()].filter(r => r.roomCode === roomCode).pop()
     return found ?? null
+  }
+
+  async cancelRoom(roomCode: string, hostUserId: number): Promise<boolean> {
+    const r = await this.getRoomByCode(roomCode)
+    if (!r || r.hostUserId !== hostUserId || r.status !== 'waiting') return false
+    r.status = 'cancelled'
+    return true
   }
 
   async listPublicRooms() {
@@ -712,8 +832,16 @@ export class InMemoryRepository implements Repository {
     }
   }
 
-  async recordSnapshot() {
-    // No-op in memory beyond live MatchActor state
+  async recordSnapshot(input: PersistedSnapshotInput) {
+    const arr = this.snapshots.get(input.matchId) ?? []
+    arr.push({
+      plyIndex: input.plyIndex,
+      coreState: input.coreState,
+      whiteClockMs: input.whiteClockMs,
+      blackClockMs: input.blackClockMs,
+      isFinal: input.isFinal,
+    })
+    this.snapshots.set(input.matchId, arr)
   }
 
   async settleMatch(input: SettleMatchInput): Promise<MatchRecord | null> {
@@ -769,6 +897,27 @@ export class InMemoryRepository implements Repository {
       else if (cols.result === 'white_win') { rb.losses += 1; rb.winStreak = 0 }
       else { rb.draws += 1; rb.winStreak = 0 }
       rb.provisional = isProvisional(rb.rd, rb.gamesPlayed)
+
+      this.ratingHistoryList.push(
+        {
+          userId: input.whiteUserId,
+          matchId: input.matchId,
+          ratingPool: input.ratingPool,
+          eloBefore: match.whiteEloBefore,
+          eloAfter: settled.white.elo,
+          eloDelta: settled.white.elo - match.whiteEloBefore,
+          createdAt: new Date(),
+        },
+        {
+          userId: input.blackUserId,
+          matchId: input.matchId,
+          ratingPool: input.ratingPool,
+          eloBefore: match.blackEloBefore,
+          eloAfter: settled.black.elo,
+          eloDelta: settled.black.elo - match.blackEloBefore,
+          createdAt: new Date(),
+        },
+      )
     }
     return match
   }
@@ -784,11 +933,212 @@ export class InMemoryRepository implements Repository {
     return this.moves.get(matchId) ?? []
   }
 
-  async listUserMatches(userId: number, limit = 30) {
+  async listUserMatches(userId: number, limit = 30, offset = 0) {
     return [...this.matches.values()]
       .filter(m => m.whiteUserId === userId || m.blackUserId === userId)
       .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())
-      .slice(0, limit)
+      .slice(offset, offset + limit)
+  }
+
+  async listUserMatchesEnriched(userId: number, limit = 20, offset = 0) {
+    const all = [...this.matches.values()]
+      .filter(m => m.whiteUserId === userId || m.blackUserId === userId)
+      .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())
+    const slice = all.slice(offset, offset + limit)
+    return {
+      matches: slice.map(m => {
+        const isWhite = m.whiteUserId === userId
+        const oppId = isWhite ? m.blackUserId : m.whiteUserId
+        const opp = this.users.get(oppId)
+        const before = isWhite ? m.whiteEloBefore : m.blackEloBefore
+        const after = isWhite ? m.whiteEloAfter : m.blackEloAfter
+        return {
+          matchId: m.publicId,
+          status: m.status,
+          result: m.result,
+          terminationReason: m.terminationReason,
+          rated: m.isRated,
+          ratingPool: m.ratingPool,
+          totalPlies: m.totalPlies,
+          myColor: isWhite ? ('white' as const) : ('black' as const),
+          opponent: {
+            userId: opp?.publicId ?? '',
+            username: opp?.username ?? 'player',
+            displayName: opp?.displayName ?? 'Opponent',
+          },
+          eloDelta: before != null && after != null ? after - before : null,
+          startedAt: m.startedAt.toISOString(),
+          endedAt: m.endedAt ? m.endedAt.toISOString() : null,
+        }
+      }),
+      hasMore: offset + limit < all.length,
+    }
+  }
+
+  async listRecoverableMatches(): Promise<RecoverableMatchRecord[]> {
+    const out: RecoverableMatchRecord[] = []
+    for (const m of this.matches.values()) {
+      if (m.status !== 'in_progress') continue
+      const snap = (this.snapshots.get(m.id) ?? []).at(-1)
+      if (!snap) continue
+      const whitePlayer = await this.getPlayerSummary(m.whiteUserId, m.ratingPool, fromSessionPlatform(m.whitePlatform))
+      const blackPlayer = await this.getPlayerSummary(m.blackUserId, m.ratingPool, fromSessionPlatform(m.blackPlatform))
+      const moves = (this.moves.get(m.id) ?? []).map(mv => ({
+        plyIndex: mv.plyIndex,
+        action: mv.action,
+        whiteClockMs: mv.whiteClockMs,
+        blackClockMs: mv.blackClockMs,
+      }))
+      const room = m.customRoomId ? this.rooms.get(m.customRoomId) : null
+      out.push({
+        match: m,
+        roomCode: room?.roomCode ?? null,
+        whitePlayer,
+        blackPlayer,
+        coreState: snap.coreState,
+        moves,
+        whiteClockMs: m.whiteTimeRemainingMs,
+        blackClockMs: m.blackTimeRemainingMs,
+      })
+    }
+    return out
+  }
+
+  async sendFriendRequest(requesterId: number, addresseeId: number) {
+    if (requesterId === addresseeId) return { ok: false, status: 'self' }
+    if (await this.isBlockedEitherWay(requesterId, addresseeId)) return { ok: false, status: 'blocked' }
+    for (const f of this.friendships.values()) {
+      const samePair =
+        (f.requesterId === requesterId && f.addresseeId === addresseeId) ||
+        (f.requesterId === addresseeId && f.addresseeId === requesterId)
+      if (samePair) {
+        if (f.status === 'accepted') return { ok: true, status: 'already_friends' }
+        if (f.requesterId === addresseeId && f.status === 'pending') {
+          f.status = 'accepted'
+          return { ok: true, status: 'accepted' }
+        }
+        return { ok: true, status: f.status }
+      }
+    }
+    const id = this.nextId()
+    this.friendships.set(id, { id, requesterId, addresseeId, status: 'pending' })
+    return { ok: true, status: 'pending' }
+  }
+
+  async respondFriendRequest(friendshipId: number, responderId: number, accept: boolean) {
+    const f = this.friendships.get(friendshipId)
+    if (!f || f.addresseeId !== responderId || f.status !== 'pending') return false
+    f.status = accept ? 'accepted' : 'declined'
+    return true
+  }
+
+  async removeFriend(userA: number, userB: number) {
+    for (const [id, f] of this.friendships.entries()) {
+      if ((f.requesterId === userA && f.addresseeId === userB) || (f.requesterId === userB && f.addresseeId === userA)) {
+        this.friendships.delete(id)
+      }
+    }
+  }
+
+  async listFriendsOverview(userId: number) {
+    const friends: Array<{ userId: string; username: string; displayName: string; elo: number; status: string }> = []
+    const incoming: Array<{ friendshipId: number; userId: string; username: string; displayName: string }> = []
+    const outgoing: Array<{ friendshipId: number; userId: string; username: string; displayName: string }> = []
+    for (const f of this.friendships.values()) {
+      if (f.requesterId !== userId && f.addresseeId !== userId) continue
+      const otherId = f.requesterId === userId ? f.addresseeId : f.requesterId
+      const u = await this.getUserById(otherId)
+      if (!u) continue
+      if (f.status === 'accepted') {
+        const r = await this.getOrCreateRating(otherId, 'rapid')
+        friends.push({ userId: u.publicId, username: u.username, displayName: u.displayName, elo: r.elo, status: 'online' })
+      } else if (f.status === 'pending') {
+        if (f.addresseeId === userId) incoming.push({ friendshipId: f.id, userId: u.publicId, username: u.username, displayName: u.displayName })
+        else outgoing.push({ friendshipId: f.id, userId: u.publicId, username: u.username, displayName: u.displayName })
+      }
+    }
+    return { friends, incoming, outgoing }
+  }
+
+  async areFriends(userA: number, userB: number) {
+    for (const f of this.friendships.values()) {
+      if (
+        f.status === 'accepted' &&
+        ((f.requesterId === userA && f.addresseeId === userB) || (f.requesterId === userB && f.addresseeId === userA))
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  async blockUser(blockerId: number, blockedId: number, reason?: string) {
+    await this.removeFriend(blockerId, blockedId)
+    this.blocks.set(`${blockerId}:${blockedId}`, { blockerId, blockedId, reason: reason ?? null })
+  }
+
+  async unblockUser(blockerId: number, blockedId: number) {
+    this.blocks.delete(`${blockerId}:${blockedId}`)
+  }
+
+  async listBlocked(blockerId: number) {
+    const out: Array<{ userId: string; username: string; displayName: string; reason: string | null }> = []
+    for (const b of this.blocks.values()) {
+      if (b.blockerId !== blockerId) continue
+      const u = await this.getUserById(b.blockedId)
+      if (u) out.push({ userId: u.publicId, username: u.username, displayName: u.displayName, reason: b.reason })
+    }
+    return out
+  }
+
+  async isBlockedEitherWay(userA: number, userB: number) {
+    return this.blocks.has(`${userA}:${userB}`) || this.blocks.has(`${userB}:${userA}`)
+  }
+
+  async createRoomInvitation(roomId: number, inviterId: number, inviteeId: number) {
+    const id = this.nextId()
+    this.invites.set(id, { id, roomId, inviterId, inviteeId, status: 'pending', createdAt: new Date() })
+    return id
+  }
+
+  async respondRoomInvitation(inviteId: number, inviteeId: number, accept: boolean) {
+    const inv = this.invites.get(inviteId)
+    if (!inv || inv.inviteeId !== inviteeId || inv.status !== 'pending') return null
+    inv.status = accept ? 'accepted' : 'declined'
+    const room = this.rooms.get(inv.roomId)
+    if (!room) return null
+    return { roomCode: room.roomCode, inviterId: inv.inviterId }
+  }
+
+  async listInvitations(inviteeId: number) {
+    const out: Array<{ id: number; roomCode: string; inviterDisplayName: string; inviterUserId: string; preset: string; rated: boolean; createdAt: string }> = []
+    for (const inv of this.invites.values()) {
+      if (inv.inviteeId !== inviteeId || inv.status !== 'pending') continue
+      const room = this.rooms.get(inv.roomId)
+      const inviter = await this.getUserById(inv.inviterId)
+      if (!room || room.status !== 'waiting' || !inviter) continue
+      out.push({
+        id: inv.id,
+        roomCode: room.roomCode,
+        inviterDisplayName: inviter.displayName,
+        inviterUserId: inviter.publicId,
+        preset: `${Math.round(room.timeControlBaseMs / 60_000)}+${Math.round(room.timeControlIncMs / 1000)}`,
+        rated: room.isRated,
+        createdAt: inv.createdAt.toISOString(),
+      })
+    }
+    return out
+  }
+
+  async logAuditEvent(opts: {
+    actorUserId?: number | null
+    targetUserId?: number | null
+    matchId?: number | null
+    eventCategory: 'report' | 'moderation' | 'auth_security' | 'match_admin' | 'rating_adjust'
+    eventAction: string
+    payload: Record<string, unknown>
+  }) {
+    this.auditLogs.push({ ...opts, createdAt: new Date() })
   }
 
   async listLeaderboard(pool: RatingPool, limit = 50) {
@@ -1073,6 +1423,8 @@ export class MySqlRepository implements Repository {
       publicId: row.publicId,
       username: row.username,
       displayName: row.displayName,
+      avatarUrl: row.avatarUrl,
+      countryCode: row.countryCode,
       accountType: row.accountType,
       role: row.role,
       status: row.status,
@@ -1081,6 +1433,44 @@ export class MySqlRepository implements Repository {
       preferredLocale: row.preferredLocale,
       createdAt: row.createdAt,
     }
+  }
+
+  async getUserByUsername(username: string) {
+    const [row] = await this.db
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.usernameNormalized, username.trim().toLowerCase()))
+    if (!row || row.status === 'deleted') return null
+    return {
+      id: row.id,
+      publicId: row.publicId,
+      username: row.username,
+      displayName: row.displayName,
+      avatarUrl: row.avatarUrl,
+      countryCode: row.countryCode,
+      accountType: row.accountType,
+      role: row.role,
+      status: row.status,
+      tokenVersion: row.tokenVersion,
+      colorBalance: row.colorBalance,
+      preferredLocale: row.preferredLocale,
+      createdAt: row.createdAt,
+    }
+  }
+
+  async updateUserProfile(
+    userId: number,
+    opts: { displayName?: string; avatarUrl?: string | null; countryCode?: string | null; preferredLocale?: string },
+  ) {
+    const patch: Record<string, unknown> = {}
+    if (opts.displayName !== undefined) patch.displayName = opts.displayName
+    if (opts.avatarUrl !== undefined) patch.avatarUrl = opts.avatarUrl
+    if (opts.countryCode !== undefined) patch.countryCode = opts.countryCode
+    if (opts.preferredLocale !== undefined) patch.preferredLocale = opts.preferredLocale
+    if (Object.keys(patch).length > 0) {
+      await this.db.update(schema.users).set(patch).where(eq(schema.users.id, userId))
+    }
+    return this.getUserById(userId)
   }
 
   async softDeleteUser(userId: number) {
@@ -1223,6 +1613,32 @@ export class MySqlRepository implements Repository {
     }
   }
 
+  async getUserRatingsAllPools(userId: number) {
+    const [bullet, blitz, rapid, classical] = await Promise.all([
+      this.getOrCreateRating(userId, 'bullet'),
+      this.getOrCreateRating(userId, 'blitz'),
+      this.getOrCreateRating(userId, 'rapid'),
+      this.getOrCreateRating(userId, 'classical'),
+    ])
+    return { bullet, blitz, rapid, classical }
+  }
+
+  async getRatingHistory(userId: number, pool: RatingPool, limit = 30) {
+    const rows = await this.db
+      .select()
+      .from(schema.ratingHistory)
+      .where(and(eq(schema.ratingHistory.userId, userId), eq(schema.ratingHistory.ratingPool, pool)))
+      .orderBy(desc(schema.ratingHistory.createdAt))
+      .limit(limit)
+    return rows.map(r => ({
+      matchId: r.matchId,
+      eloBefore: r.eloBefore,
+      eloAfter: r.eloAfter,
+      eloDelta: r.eloDelta,
+      createdAt: r.createdAt,
+    }))
+  }
+
   async getPlayerSummary(userId: number, pool: RatingPool, platform: PlatformKind): Promise<PlayerSummary> {
     const user = (await this.getUserById(userId))!
     const r = await this.getOrCreateRating(userId, pool)
@@ -1239,6 +1655,7 @@ export class MySqlRepository implements Repository {
 
   async createRoom(opts: {
     hostUserId: number
+    hostPlatform?: PlatformKind
     visibility: 'public_lobby' | 'link_only' | 'friends_only' | 'password'
     passwordHash: string | null
     hostColorPref: 'white' | 'black' | 'random'
@@ -1272,6 +1689,7 @@ export class MySqlRepository implements Repository {
       publicId,
       roomCode,
       hostUserId: opts.hostUserId,
+      hostPlatform: opts.hostPlatform ?? 'web',
       guestUserId: null,
       visibility: opts.visibility,
       passwordHash: opts.passwordHash,
@@ -1302,11 +1720,18 @@ export class MySqlRepository implements Repository {
       const [m] = await this.db.select({ publicId: schema.matches.publicId }).from(schema.matches).where(eq(schema.matches.id, row.matchId))
       matchPublicId = m?.publicId ?? null
     }
+    const [latestSess] = await this.db
+      .select({ platform: schema.userSessions.platform })
+      .from(schema.userSessions)
+      .where(eq(schema.userSessions.userId, row.hostUserId))
+      .orderBy(desc(schema.userSessions.id))
+      .limit(1)
     return {
       id: row.id,
       publicId: row.publicId,
       roomCode: row.roomCode,
       hostUserId: row.hostUserId,
+      hostPlatform: latestSess ? fromSessionPlatform(latestSess.platform) : ('web' as const),
       guestUserId: row.guestUserId,
       visibility: row.visibility,
       passwordHash: row.passwordHash,
@@ -1324,12 +1749,27 @@ export class MySqlRepository implements Repository {
     }
   }
 
+  async cancelRoom(roomCode: string, hostUserId: number): Promise<boolean> {
+    const [res] = await this.db
+      .update(schema.customRooms)
+      .set({ status: 'cancelled' })
+      .where(and(eq(schema.customRooms.roomCode, roomCode), eq(schema.customRooms.hostUserId, hostUserId), eq(schema.customRooms.status, 'waiting')))
+    return res.affectedRows > 0
+  }
+
   async listPublicRooms() {
+    const now = new Date()
     const rows = await this.db
       .select({ room: schema.customRooms, hostDisplayName: schema.users.displayName })
       .from(schema.customRooms)
       .innerJoin(schema.users, eq(schema.users.id, schema.customRooms.hostUserId))
-      .where(and(eq(schema.customRooms.status, 'waiting'), eq(schema.customRooms.visibility, 'public_lobby')))
+      .where(
+        and(
+          eq(schema.customRooms.status, 'waiting'),
+          eq(schema.customRooms.visibility, 'public_lobby'),
+          gt(schema.customRooms.expiresAt, now),
+        ),
+      )
       .orderBy(desc(schema.customRooms.createdAt))
       .limit(50)
     return rows.map(({ room, hostDisplayName }) => ({
@@ -1337,6 +1777,7 @@ export class MySqlRepository implements Repository {
       publicId: room.publicId,
       roomCode: room.roomCode,
       hostUserId: room.hostUserId,
+      hostPlatform: 'web' as const,
       guestUserId: room.guestUserId,
       visibility: room.visibility,
       passwordHash: room.passwordHash,
@@ -1674,14 +2115,273 @@ export class MySqlRepository implements Repository {
     }))
   }
 
-  async listUserMatches(userId: number, limit = 30) {
+  async listUserMatches(userId: number, limit = 30, offset = 0) {
     const rows = await this.db
       .select()
       .from(schema.matches)
       .where(or(eq(schema.matches.whiteUserId, userId), eq(schema.matches.blackUserId, userId)))
       .orderBy(desc(schema.matches.startedAt))
       .limit(limit)
+      .offset(offset)
     return rows.map(r => this.mapMatchRow(r))
+  }
+
+  async listUserMatchesEnriched(userId: number, limit = 20, offset = 0) {
+    const rows = await this.listUserMatches(userId, limit + 1, offset)
+    const hasMore = rows.length > limit
+    const page = rows.slice(0, limit)
+    const oppIds = [...new Set(page.map(m => (m.whiteUserId === userId ? m.blackUserId : m.whiteUserId)))]
+    const oppMap = new Map<number, UserRecord>()
+    if (oppIds.length > 0) {
+      const oppRows = await this.db.select().from(schema.users).where(inArray(schema.users.id, oppIds))
+      for (const u of oppRows) {
+        oppMap.set(u.id, {
+          id: u.id,
+          publicId: u.publicId,
+          username: u.username,
+          displayName: u.displayName,
+          avatarUrl: u.avatarUrl,
+          countryCode: u.countryCode,
+          accountType: u.accountType,
+          role: u.role,
+          status: u.status,
+          tokenVersion: u.tokenVersion,
+          colorBalance: u.colorBalance,
+          preferredLocale: u.preferredLocale,
+          createdAt: u.createdAt,
+        })
+      }
+    }
+    return {
+      matches: page.map(m => {
+        const isWhite = m.whiteUserId === userId
+        const opp = oppMap.get(isWhite ? m.blackUserId : m.whiteUserId)
+        const before = isWhite ? m.whiteEloBefore : m.blackEloBefore
+        const after = isWhite ? m.whiteEloAfter : m.blackEloAfter
+        return {
+          matchId: m.publicId,
+          status: m.status,
+          result: m.result,
+          terminationReason: m.terminationReason,
+          rated: m.isRated,
+          ratingPool: m.ratingPool,
+          totalPlies: m.totalPlies,
+          myColor: isWhite ? ('white' as const) : ('black' as const),
+          opponent: {
+            userId: opp?.publicId ?? '',
+            username: opp?.username ?? 'player',
+            displayName: opp?.displayName ?? 'Opponent',
+          },
+          eloDelta: before != null && after != null ? after - before : null,
+          startedAt: m.startedAt.toISOString(),
+          endedAt: m.endedAt ? m.endedAt.toISOString() : null,
+        }
+      }),
+      hasMore,
+    }
+  }
+
+  async listRecoverableMatches(): Promise<RecoverableMatchRecord[]> {
+    const activeRows = await this.db.select().from(schema.matches).where(eq(schema.matches.status, 'in_progress'))
+    const out: RecoverableMatchRecord[] = []
+    for (const r of activeRows) {
+      const m = this.mapMatchRow(r)
+      const [snap] = await this.db
+        .select()
+        .from(schema.matchSnapshots)
+        .where(eq(schema.matchSnapshots.matchId, r.id))
+        .orderBy(desc(schema.matchSnapshots.plyIndex))
+        .limit(1)
+      if (!snap) continue
+      const moves = await this.getMatchMoves(r.id)
+      const whitePlayer = await this.getPlayerSummary(m.whiteUserId, m.ratingPool, fromSessionPlatform(m.whitePlatform))
+      const blackPlayer = await this.getPlayerSummary(m.blackUserId, m.ratingPool, fromSessionPlatform(m.blackPlatform))
+      out.push({
+        match: m,
+        roomCode: null,
+        whitePlayer,
+        blackPlayer,
+        coreState: snap.coreStateJson,
+        moves: moves.map(mv => ({ plyIndex: mv.plyIndex, action: mv.action, whiteClockMs: mv.whiteClockMs, blackClockMs: mv.blackClockMs })),
+        whiteClockMs: r.whiteTimeRemainingMs,
+        blackClockMs: r.blackTimeRemainingMs,
+      })
+    }
+    return out
+  }
+
+  async sendFriendRequest(requesterId: number, addresseeId: number) {
+    if (requesterId === addresseeId) return { ok: false, status: 'self' }
+    if (await this.isBlockedEitherWay(requesterId, addresseeId)) return { ok: false, status: 'blocked' }
+    const low = Math.min(requesterId, addresseeId)
+    const high = Math.max(requesterId, addresseeId)
+    const [existing] = await this.db
+      .select()
+      .from(schema.friendships)
+      .where(and(eq(schema.friendships.userLowId, low), eq(schema.friendships.userHighId, high)))
+    if (existing) {
+      if (existing.status === 'accepted') return { ok: true, status: 'already_friends' }
+      if (existing.requesterId === addresseeId && existing.status === 'pending') {
+        await this.db.update(schema.friendships).set({ status: 'accepted', actionUserId: requesterId }).where(eq(schema.friendships.id, existing.id))
+        return { ok: true, status: 'accepted' }
+      }
+      return { ok: true, status: existing.status }
+    }
+    await this.db.insert(schema.friendships).values({
+      requesterId,
+      addresseeId,
+      status: 'pending',
+      actionUserId: requesterId,
+    })
+    return { ok: true, status: 'pending' }
+  }
+
+  async respondFriendRequest(friendshipId: number, responderId: number, accept: boolean) {
+    const [res] = await this.db
+      .update(schema.friendships)
+      .set({ status: accept ? 'accepted' : 'declined', actionUserId: responderId })
+      .where(and(eq(schema.friendships.id, friendshipId), eq(schema.friendships.addresseeId, responderId), eq(schema.friendships.status, 'pending')))
+    return res.affectedRows > 0
+  }
+
+  async removeFriend(userA: number, userB: number) {
+    const low = Math.min(userA, userB)
+    const high = Math.max(userA, userB)
+    await this.db.delete(schema.friendships).where(and(eq(schema.friendships.userLowId, low), eq(schema.friendships.userHighId, high)))
+  }
+
+  async listFriendsOverview(userId: number) {
+    const rows = await this.db
+      .select()
+      .from(schema.friendships)
+      .where(or(eq(schema.friendships.requesterId, userId), eq(schema.friendships.addresseeId, userId)))
+    const friends: Array<{ userId: string; username: string; displayName: string; elo: number; status: string }> = []
+    const incoming: Array<{ friendshipId: number; userId: string; username: string; displayName: string }> = []
+    const outgoing: Array<{ friendshipId: number; userId: string; username: string; displayName: string }> = []
+    for (const f of rows) {
+      const otherId = f.requesterId === userId ? f.addresseeId : f.requesterId
+      const u = await this.getUserById(otherId)
+      if (!u) continue
+      if (f.status === 'accepted') {
+        const r = await this.getOrCreateRating(otherId, 'rapid')
+        friends.push({ userId: u.publicId, username: u.username, displayName: u.displayName, elo: r.elo, status: 'online' })
+      } else if (f.status === 'pending') {
+        if (f.addresseeId === userId) incoming.push({ friendshipId: f.id, userId: u.publicId, username: u.username, displayName: u.displayName })
+        else outgoing.push({ friendshipId: f.id, userId: u.publicId, username: u.username, displayName: u.displayName })
+      }
+    }
+    return { friends, incoming, outgoing }
+  }
+
+  async areFriends(userA: number, userB: number) {
+    const low = Math.min(userA, userB)
+    const high = Math.max(userA, userB)
+    const [row] = await this.db
+      .select()
+      .from(schema.friendships)
+      .where(and(eq(schema.friendships.userLowId, low), eq(schema.friendships.userHighId, high), eq(schema.friendships.status, 'accepted')))
+    return Boolean(row)
+  }
+
+  async blockUser(blockerId: number, blockedId: number, reason?: string) {
+    await this.removeFriend(blockerId, blockedId)
+    await this.db
+      .insert(schema.userBlocks)
+      .values({ blockerId, blockedId, reason: reason ?? null })
+      .onDuplicateKeyUpdate({ set: { reason: reason ?? null } })
+  }
+
+  async unblockUser(blockerId: number, blockedId: number) {
+    await this.db.delete(schema.userBlocks).where(and(eq(schema.userBlocks.blockerId, blockerId), eq(schema.userBlocks.blockedId, blockedId)))
+  }
+
+  async listBlocked(blockerId: number) {
+    const rows = await this.db
+      .select({ reason: schema.userBlocks.reason, user: schema.users })
+      .from(schema.userBlocks)
+      .innerJoin(schema.users, eq(schema.users.id, schema.userBlocks.blockedId))
+      .where(eq(schema.userBlocks.blockerId, blockerId))
+    return rows.map(r => ({
+      userId: r.user.publicId,
+      username: r.user.username,
+      displayName: r.user.displayName,
+      reason: r.reason,
+    }))
+  }
+
+  async isBlockedEitherWay(userA: number, userB: number) {
+    const [row] = await this.db
+      .select()
+      .from(schema.userBlocks)
+      .where(
+        or(
+          and(eq(schema.userBlocks.blockerId, userA), eq(schema.userBlocks.blockedId, userB)),
+          and(eq(schema.userBlocks.blockerId, userB), eq(schema.userBlocks.blockedId, userA)),
+        ),
+      )
+      .limit(1)
+    return Boolean(row)
+  }
+
+  async createRoomInvitation(roomId: number, inviterId: number, inviteeId: number) {
+    const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000)
+    const [res] = await this.db
+      .insert(schema.roomInvitations)
+      .values({ roomId, inviterId, inviteeId, status: 'pending', expiresAt })
+      .onDuplicateKeyUpdate({ set: { status: 'pending', expiresAt } })
+    return Number(res.insertId)
+  }
+
+  async respondRoomInvitation(inviteId: number, inviteeId: number, accept: boolean) {
+    const [inv] = await this.db
+      .select()
+      .from(schema.roomInvitations)
+      .where(and(eq(schema.roomInvitations.id, inviteId), eq(schema.roomInvitations.inviteeId, inviteeId), eq(schema.roomInvitations.status, 'pending')))
+    if (!inv) return null
+    await this.db
+      .update(schema.roomInvitations)
+      .set({ status: accept ? 'accepted' : 'declined', respondedAt: new Date() })
+      .where(eq(schema.roomInvitations.id, inviteId))
+    const [room] = await this.db.select().from(schema.customRooms).where(eq(schema.customRooms.id, inv.roomId))
+    if (!room) return null
+    return { roomCode: room.roomCode, inviterId: inv.inviterId }
+  }
+
+  async listInvitations(inviteeId: number) {
+    const rows = await this.db
+      .select({ inv: schema.roomInvitations, room: schema.customRooms, inviter: schema.users })
+      .from(schema.roomInvitations)
+      .innerJoin(schema.customRooms, eq(schema.customRooms.id, schema.roomInvitations.roomId))
+      .innerJoin(schema.users, eq(schema.users.id, schema.roomInvitations.inviterId))
+      .where(and(eq(schema.roomInvitations.inviteeId, inviteeId), eq(schema.roomInvitations.status, 'pending'), eq(schema.customRooms.status, 'waiting')))
+      .orderBy(desc(schema.roomInvitations.createdAt))
+    return rows.map(r => ({
+      id: r.inv.id,
+      roomCode: r.room.roomCode,
+      inviterDisplayName: r.inviter.displayName,
+      inviterUserId: r.inviter.publicId,
+      preset: `${Math.round(r.room.timeControlBaseMs / 60_000)}+${Math.round(r.room.timeControlIncMs / 1000)}`,
+      rated: Boolean(r.room.isRated),
+      createdAt: r.inv.createdAt.toISOString(),
+    }))
+  }
+
+  async logAuditEvent(opts: {
+    actorUserId?: number | null
+    targetUserId?: number | null
+    matchId?: number | null
+    eventCategory: 'report' | 'moderation' | 'auth_security' | 'match_admin' | 'rating_adjust'
+    eventAction: string
+    payload: Record<string, unknown>
+  }) {
+    await this.db.insert(schema.reportsAuditLogs).values({
+      actorUserId: opts.actorUserId ?? null,
+      targetUserId: opts.targetUserId ?? null,
+      matchId: opts.matchId ?? null,
+      eventCategory: opts.eventCategory,
+      eventAction: opts.eventAction,
+      payloadJson: opts.payload,
+    })
   }
 
   async listLeaderboard(pool: RatingPool, limit = 50) {

@@ -7,6 +7,7 @@ import {
   computeMagnifierFrame,
   parseMobileDeepLink,
   pointToBoardSquare,
+  screenPointToBoardSquare,
 } from '../hooks/boardGestureMath.js'
 
 describe('Mobile board gesture & coordinate helpers', () => {
@@ -34,6 +35,14 @@ describe('Mobile board gesture & coordinate helpers', () => {
     // Bottom-right square in black orientation = A12 (file 0, rank 11)
     expect(pointToBoardSquare(360 - sqSize * 0.5, 360 - sqSize * 0.5, 360, 'black')).toEqual({ file: 0, rank: 11 })
     expect(pointToBoardSquare(-4, 10, 360, 'white')).toBeNull()
+  })
+
+  it('inverts zoom and pan transforms accurately via screenPointToBoardSquare', () => {
+    // At zoom=2, panX=0, panY=0 on 360px board: visual square (0,0) in unzoomed becomes [-180..0], so
+    // tapping top-left screen (1, 1) corresponds to localX = (1 - 180)/2 + 180 = 90.5 -> col = floor(90.5/30) = 3 (file 3, rank 8)
+    expect(screenPointToBoardSquare(1, 1, 360, 'white', 2, 0, 0)).toEqual({ file: 3, rank: 8 })
+    // Tapping exact center (180, 180) with panX=45 shifts localX by -45/2 = -22.5 -> localX=157.5 -> col=5
+    expect(screenPointToBoardSquare(180, 180, 360, 'white', 2, 45, -45)).toEqual({ file: 5, rank: 5 })
   })
 
   it('parses chess12:// and universal links cleanly', () => {

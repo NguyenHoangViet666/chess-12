@@ -13,6 +13,7 @@ import { Matchmaker } from './matchmaking/matchmaker.js'
 import { registerAuthRoutes } from './routes/auth.js'
 import { registerMatchRoutes } from './routes/matches.js'
 import { registerRoomRoutes } from './routes/rooms.js'
+import { registerSocialRoutes } from './routes/social.js'
 import { registerUserRoutes } from './routes/users.js'
 import { attachGameGateway } from './ws/gameGateway.js'
 
@@ -72,11 +73,13 @@ export async function createAppServer(opts?: {
       onPresence: () => undefined,
       onDrawOffer: () => undefined,
       onRematchOffer: () => undefined,
+      onRematchDeclined: () => undefined,
       onSettled: () => undefined,
     },
   })
 
   const gameNsp = attachGameGateway({ io, repo, coord, matchManager })
+  await matchManager.recoverActiveMatches()
 
   const matchmaker = new Matchmaker({
     coord,
@@ -85,15 +88,31 @@ export async function createAppServer(opts?: {
       gameNsp.to(`user:${a.publicId}`).emit('match.found', { matchId })
       gameNsp.to(`user:${b.publicId}`).emit('match.found', { matchId })
     },
+    onQueueStatus: (entry, status) => {
+      gameNsp.to(`user:${entry.publicId}`).emit('queue.status', status)
+    },
   })
   matchmaker.start(opts?.matchmakerIntervalMs ?? 250)
 
   app.get('/health', async () => ({ ok: true, rulesetVersion: '0.4' }))
 
   registerAuthRoutes(app, { repo, coord })
-  registerRoomRoutes(app, { repo, matchManager })
+  registerRoomRoutes(app, {
+    repo,
+    matchManager,
+    notifyHostMatched: (hostPublicId, roomCode, matchId) => {
+      gameNsp.to(`user:${hostPublicId}`).emit('room.matched', { roomCode, matchId })
+      gameNsp.to(`user:${hostPublicId}`).emit('match.found', { matchId })
+    },
+  })
   registerMatchRoutes(app, { repo, matchManager })
   registerUserRoutes(app, { repo, coord })
+  registerSocialRoutes(app, {
+    repo,
+    emitSocialEvent: (userPublicId, kind, data) => {
+      gameNsp.to(`user:${userPublicId}`).emit('social.event', { kind, data })
+    },
+  })
 
   await app.ready()
 

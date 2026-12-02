@@ -68,6 +68,26 @@ export function pointToBoardSquare(
     : { file: BOARD_SIZE - 1 - col, rank: row }
 }
 
+/**
+ * Inverts center-origin scale + pan transforms applied to the animated board
+ * view so touch coordinates hit the visual square accurately when zoomed in.
+ */
+export function screenPointToBoardSquare(
+  x: number,
+  y: number,
+  boardPx: number,
+  orientation: BoardOrientation,
+  zoom = 1,
+  panX = 0,
+  panY = 0,
+): Square | null {
+  if (zoom <= 0 || boardPx <= 0) return null
+  const half = boardPx / 2
+  const localX = (x - half - panX) / zoom + half
+  const localY = (y - half - panY) / zoom + half
+  return pointToBoardSquare(localX, localY, boardPx, orientation)
+}
+
 export function parseMobileDeepLink(url: string): { kind: 'join'; code: string } | { kind: 'match'; matchId: string } | null {
   const joinMatch = /\/join\/([0-9A-Za-z-]+)/i.exec(url)
   if (joinMatch) {

@@ -1,7 +1,15 @@
-import { ChessApiClient, MatchSocketClient } from '@chess12/ui-core'
+import {
+  ChessApiClient,
+  MatchSocketClient,
+  usePreferencesStore,
+  type BoardThemeId,
+  type VfxTier,
+} from '@chess12/ui-core'
+import NetInfo from '@react-native-community/netinfo'
+import * as Notifications from 'expo-notifications'
 import { Stack, useRouter } from 'expo-router'
 import { useEffect, useMemo } from 'react'
-import { Linking } from 'react-native'
+import { AppState, Linking, Platform } from 'react-native'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { MobileClientContext } from '../src/context/MobileClientContext.js'
@@ -19,7 +27,41 @@ export default function RootLayout() {
   }, [])
 
   useEffect(() => {
-    void services.api.ensureGuestSession().catch(() => undefined)
+    let active = true
+    void (async () => {
+      const prefs = usePreferencesStore.getState()
+      const [bt, vt, snd, pm] = await Promise.all([
+        services.adapter.getPref('boardTheme'),
+        services.adapter.getPref('vfxTier'),
+        services.adapter.getPref('soundEnabled'),
+        services.adapter.getPref('premoveEnabled'),
+      ])
+      if (!active) return
+      if (bt === 'slate' || bt === 'walnut' || bt === 'obsidian' || bt === 'jade') {
+        prefs.setBoardTheme(bt as BoardThemeId)
+      }
+      if (vt === 'full' || vt === 'reduced' || vt === 'minimal') {
+        prefs.setVfxTier(vt as VfxTier)
+      }
+      if (snd === 'true' || snd === 'false') prefs.setSoundEnabled(snd === 'true')
+      if (pm === 'true' || pm === 'false') prefs.setPremoveEnabled(pm === 'true')
+
+      try {
+        await services.api.ensureGuestSession()
+        const perm = await Notifications.getPermissionsAsync()
+        if (perm.status === 'granted') {
+          const token = await Notifications.getDevicePushTokenAsync()
+          if (typeof token.data === 'string' && token.data.length >= 8) {
+            await services.api.registerPushToken({
+              provider: Platform.OS === 'ios' ? 'apns' : 'fcm',
+              tokenOrEndpoint: token.data,
+            })
+          }
+        }
+      } catch {
+        // Ignore offline startup or simulator push errors
+      }
+    })()
 
     const handleUrl = (rawUrl: string) => {
       const parsed = parseMobileDeepLink(rawUrl)
@@ -35,9 +77,23 @@ export default function RootLayout() {
       if (url) handleUrl(url)
     })
 
-    const sub = Linking.addEventListener('url', event => handleUrl(event.url))
+    const linkSub = Linking.addEventListener('url', event => handleUrl(event.url))
+    const appStateSub = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        void services.socket.connect().then(() => services.socket.requestSync()).catch(() => undefined)
+      }
+    })
+    const netUnsub = NetInfo.addEventListener(state => {
+      if (state.isConnected) {
+        void services.socket.connect().then(() => services.socket.requestSync()).catch(() => undefined)
+      }
+    })
+
     return () => {
-      sub.remove()
+      active = false
+      linkSub.remove()
+      appStateSub.remove()
+      netUnsub()
       services.socket.disconnect()
     }
   }, [services, router])
@@ -48,17 +104,20 @@ export default function RootLayout() {
         <MobileClientContext.Provider value={services}>
           <Stack
             screenOptions={{
-              headerStyle: { backgroundColor: '#12151c' },
-              headerTintColor: '#f8fafc',
-              contentStyle: { backgroundColor: '#0f1115' },
+              headerStyle: { backgroundColor: '#121418' },
+              headerTintColor: '#edeae1',
+              contentStyle: { backgroundColor: '#121418' },
             }}
           >
             <Stack.Screen name="index" options={{ title: '12×12 Chess' }} />
             <Stack.Screen name="queue" options={{ title: 'Matchmaking' }} />
             <Stack.Screen name="join/[code]" options={{ title: 'Join Room' }} />
             <Stack.Screen name="match/[id]" options={{ title: 'Live Match' }} />
+            <Stack.Screen name="replay/[id]" options={{ title: 'Match Replay' }} />
             <Stack.Screen name="history" options={{ title: 'History' }} />
             <Stack.Screen name="leaderboard" options={{ title: 'Leaderboard' }} />
+            <Stack.Screen name="friends" options={{ title: 'Friends & Invites' }} />
+            <Stack.Screen name="auth" options={{ title: 'Sign In / Register' }} />
             <Stack.Screen name="settings" options={{ title: 'Settings' }} />
           </Stack>
         </MobileClientContext.Provider>

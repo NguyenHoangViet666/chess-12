@@ -1,8 +1,8 @@
 import { TIME_CONTROL_PRESETS, type TimeControlPreset } from '@chess12/protocol'
 import { useAuthStore } from '@chess12/ui-core'
 import { useRouter } from 'expo-router'
-import { useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { useEffect, useState } from 'react'
+import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
 import { useMobileClient } from '../src/context/MobileClientContext.js'
 
 const PRESETS: Array<Exclude<TimeControlPreset, 'custom'>> = [
@@ -18,12 +18,28 @@ export default function HomeScreen() {
   const { api, socket } = useMobileClient()
   const user = useAuthStore(s => s.user)
   const router = useRouter()
+
+  const isGuest = !user || user.accountType === 'guest'
+  const [rated, setRated] = useState(false)
   const [roomCode, setRoomCode] = useState('')
   const [creating, setCreating] = useState(false)
+  const [activeMatchId, setActiveMatchId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (isGuest) setRated(false)
+  }, [isGuest])
+
+  useEffect(() => {
+    if (!user) return
+    void api.getActiveMatch()
+      .then(res => setActiveMatchId(res.activeMatchId))
+      .catch(() => undefined)
+  }, [api, user])
 
   async function startQueue(preset: Exclude<TimeControlPreset, 'custom'>) {
     await socket.connect()
-    socket.joinQueue(preset, true)
+    const effectiveRated = isGuest ? false : rated
+    socket.joinQueue(preset, effectiveRated)
     router.push({ pathname: '/queue', params: { preset } })
   }
 
@@ -40,10 +56,26 @@ export default function HomeScreen() {
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
+      {activeMatchId && (
+        <View style={styles.rejoinCard}>
+          <Text style={styles.rejoinText}>Active match in progress</Text>
+          <Pressable style={styles.primaryBtn} onPress={() => router.push(`/match/${activeMatchId}`)}>
+            <Text style={styles.primaryBtnText}>Resume Match</Text>
+          </Pressable>
+        </View>
+      )}
+
       <View style={styles.card}>
-        <Text style={styles.title}>Cross-Play Quick Match</Text>
+        <View style={styles.headerRow}>
+          <Text style={styles.title}>Cross-Play Quick Match</Text>
+          <View style={styles.ratedRow}>
+            <Text style={styles.sub}>Rated</Text>
+            <Switch value={!isGuest && rated} disabled={isGuest} onValueChange={setRated} />
+          </View>
+        </View>
         <Text style={styles.sub}>
-          Signed in as {user?.displayName ?? 'Guest'} {user?.elo ? `(${user.elo} Elo)` : ''}
+          {user?.displayName ?? 'Guest'} {user?.elo ? `· ${user.elo} Elo` : ''}
+          {isGuest ? ' · Casual only (Sign in for Rated)' : ''}
         </Text>
         <View style={styles.grid}>
           {PRESETS.map(p => (
@@ -64,7 +96,7 @@ export default function HomeScreen() {
           <TextInput
             style={styles.input}
             placeholder="8-char code (e.g. 94K7M2QP)"
-            placeholderTextColor="#6b7280"
+            placeholderTextColor="#7a8494"
             value={roomCode}
             autoCapitalize="characters"
             onChangeText={setRoomCode}
@@ -82,11 +114,20 @@ export default function HomeScreen() {
       </View>
 
       <View style={styles.navRow}>
+        <Pressable style={styles.navBtn} onPress={() => router.push('/friends')}>
+          <Text style={styles.secondaryBtnText}>Friends</Text>
+        </Pressable>
         <Pressable style={styles.navBtn} onPress={() => router.push('/history')}>
           <Text style={styles.secondaryBtnText}>History</Text>
         </Pressable>
         <Pressable style={styles.navBtn} onPress={() => router.push('/leaderboard')}>
-          <Text style={styles.secondaryBtnText}>Leaderboard</Text>
+          <Text style={styles.secondaryBtnText}>Ranks</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.navRow}>
+        <Pressable style={styles.navBtn} onPress={() => router.push('/auth')}>
+          <Text style={styles.secondaryBtnText}>{isGuest ? 'Sign In / Join' : 'Switch Account'}</Text>
         </Pressable>
         <Pressable style={styles.navBtn} onPress={() => router.push('/settings')}>
           <Text style={styles.secondaryBtnText}>Settings</Text>
@@ -97,20 +138,24 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { padding: 16, gap: 16 },
-  card: { backgroundColor: '#171b22', borderWidth: 1, borderColor: '#262c38', borderRadius: 14, padding: 16, gap: 12 },
-  title: { color: '#f8fafc', fontSize: 16, fontWeight: '700' },
-  sub: { color: '#9ca3af', fontSize: 13 },
+  container: { padding: 16, gap: 14 },
+  rejoinCard: { backgroundColor: '#1e2724', borderWidth: 1, borderColor: '#4e9f76', borderRadius: 12, padding: 14, gap: 10 },
+  rejoinText: { color: '#79c29c', fontSize: 14, fontWeight: '700' },
+  card: { backgroundColor: '#191c22', borderWidth: 1, borderColor: '#2d323b', borderRadius: 12, padding: 16, gap: 12 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  ratedRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  title: { color: '#edeae1', fontSize: 16, fontWeight: '700' },
+  sub: { color: '#8d939e', fontSize: 13 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  presetBtn: { width: '48%', backgroundColor: '#202632', borderWidth: 1, borderColor: '#2e3646', borderRadius: 10, padding: 12, minHeight: 58 },
-  presetLabel: { color: '#f8fafc', fontSize: 14, fontWeight: '700' },
-  presetPool: { color: '#9ca3af', fontSize: 11, marginTop: 2 },
-  primaryBtn: { minHeight: 46, borderRadius: 10, backgroundColor: '#3b82f6', alignItems: 'center', justifyContent: 'center' },
+  presetBtn: { width: '48%', backgroundColor: '#1f232b', borderWidth: 1, borderColor: '#3c434d', borderRadius: 8, padding: 12, minHeight: 58 },
+  presetLabel: { color: '#edeae1', fontSize: 14, fontWeight: '700' },
+  presetPool: { color: '#8d939e', fontSize: 11, marginTop: 2 },
+  primaryBtn: { minHeight: 46, borderRadius: 8, backgroundColor: '#4e9f76', alignItems: 'center', justifyContent: 'center' },
   primaryBtnText: { color: '#fff', fontSize: 14.5, fontWeight: '700' },
   joinRow: { flexDirection: 'row', gap: 8 },
-  input: { flex: 1, minHeight: 44, backgroundColor: '#12151c', borderWidth: 1, borderColor: '#2e3646', borderRadius: 9, paddingHorizontal: 12, color: '#f8fafc' },
-  secondaryBtn: { minHeight: 44, paddingHorizontal: 18, borderRadius: 9, backgroundColor: '#242b37', alignItems: 'center', justifyContent: 'center' },
-  secondaryBtnText: { color: '#f8fafc', fontSize: 13.5, fontWeight: '600' },
+  input: { flex: 1, minHeight: 44, backgroundColor: '#121418', borderWidth: 1, borderColor: '#3c434d', borderRadius: 8, paddingHorizontal: 12, color: '#edeae1' },
+  secondaryBtn: { minHeight: 44, paddingHorizontal: 18, borderRadius: 8, backgroundColor: '#252a33', alignItems: 'center', justifyContent: 'center' },
+  secondaryBtnText: { color: '#edeae1', fontSize: 13.5, fontWeight: '600' },
   navRow: { flexDirection: 'row', gap: 10 },
-  navBtn: { flex: 1, minHeight: 44, borderRadius: 10, backgroundColor: '#171b22', borderWidth: 1, borderColor: '#262c38', alignItems: 'center', justifyContent: 'center' },
+  navBtn: { flex: 1, minHeight: 44, borderRadius: 8, backgroundColor: '#191c22', borderWidth: 1, borderColor: '#2d323b', alignItems: 'center', justifyContent: 'center' },
 })

@@ -168,6 +168,7 @@ export function registerAuthRoutes(app: FastifyInstance, opts: { repo: Repositor
         email: parsed.data.email,
         passwordHash: hashPassword(parsed.data.password),
       })
+      const platform = parsed.data.platform ?? 'web'
       const accessToken = await signAccessToken({
         sub: upgraded.publicId,
         publicId: upgraded.publicId,
@@ -178,6 +179,13 @@ export function registerAuthRoutes(app: FastifyInstance, opts: { repo: Repositor
         tv: upgraded.tokenVersion,
       })
       const rapid = await opts.repo.getOrCreateRating(upgraded.id, 'rapid')
+      await opts.repo.logAuditEvent({
+        actorUserId: upgraded.id,
+        targetUserId: upgraded.id,
+        eventCategory: 'auth_security',
+        eventAction: 'guest_upgraded',
+        payload: { platform },
+      })
       return {
         accessToken,
         user: {
@@ -186,7 +194,7 @@ export function registerAuthRoutes(app: FastifyInstance, opts: { repo: Repositor
           username: upgraded.username,
           displayName: upgraded.displayName,
           accountType: upgraded.accountType,
-          platform: 'web' as const,
+          platform,
           elo: rapid.elo,
         },
       }
@@ -217,6 +225,12 @@ export function registerAuthRoutes(app: FastifyInstance, opts: { repo: Repositor
       return reply.status(401).send({ code: ErrorCode.UNAUTHORIZED, message: 'Invalid refresh token' })
     }
     if ('reuseDetected' in result) {
+      await opts.repo.logAuditEvent({
+        targetUserId: result.userId,
+        eventCategory: 'auth_security',
+        eventAction: 'refresh_token_reuse_revoked',
+        payload: {},
+      })
       reply.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/v1/auth' })
       return reply.status(401).send({ code: ErrorCode.UNAUTHORIZED, message: 'Refresh token reuse detected; family revoked' })
     }

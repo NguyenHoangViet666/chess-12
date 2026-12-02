@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from 'react'
+import { memo, useEffect, useState, type ReactNode } from 'react'
 import type { Color, GameState } from '@chess12/engine/model'
 import type { ClockSnapshot, MatchTermination, PlatformKind, PlayerSummary } from '@chess12/protocol'
 import { colorNames, drawNames } from '@chess12/ui-core'
@@ -37,6 +37,21 @@ export const BoardSeat = memo(function BoardSeat({
   const ready = game.status.kind === 'active' && !termination
   const isTurn = ready && game.currentPlayer === color
   const status = game.status
+
+  const [graceSecondsLeft, setGraceSecondsLeft] = useState<number | null>(null)
+  useEffect(() => {
+    if (connected || !graceExpiresAtEpochMs || !ready) {
+      setGraceSecondsLeft(null)
+      return
+    }
+    const tick = () => {
+      const syncedNow = Date.now() + serverClockOffsetMs
+      setGraceSecondsLeft(Math.max(0, Math.ceil((graceExpiresAtEpochMs - syncedNow) / 1000)))
+    }
+    tick()
+    const timer = window.setInterval(tick, 500)
+    return () => window.clearInterval(timer)
+  }, [connected, graceExpiresAtEpochMs, ready, serverClockOffsetMs])
 
   let statusPill: ReactNode = null
   if (termination) {
@@ -80,14 +95,13 @@ export const BoardSeat = memo(function BoardSeat({
         {player && (
           <span
             className={`presence-dot${connected ? ' is-online' : ' is-offline'}`}
-            title={
-              connected
-                ? 'Connected'
-                : graceExpiresAtEpochMs
-                  ? 'Disconnected (grace timer running)'
-                  : 'Disconnected'
-            }
+            title={connected ? 'Connected' : 'Disconnected'}
           />
+        )}
+        {graceSecondsLeft !== null && (
+          <span className="seat-pill seat-grace mono">
+            Offline · {graceSecondsLeft}s
+          </span>
         )}
       </div>
       <div className="seat-status" aria-live={isTurn || status.kind !== 'active' ? 'polite' : undefined}>

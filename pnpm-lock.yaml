@@ -54,6 +54,9 @@ importers:
       '@chess12/web':
         specifier: workspace:*
         version: link:../web
+      '@tauri-apps/api':
+        specifier: ^2.2.0
+        version: 2.13.0
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -1816,6 +1819,9 @@ packages:
 
   '@tanstack/store@0.11.3':
     resolution: {integrity: sha512-/Mt3h2Qe67HmRMc5SJ+8jM2Fp7O4fBbwOlS0ujUvx34KgAvkvdLSHrJatv0PJG5fbvlDsACTawMMY4ptCpVI8w==}
+
+  '@tauri-apps/api@2.13.0':
+    resolution: {integrity: sha512-O0uLpOZcFxbHMtkSv8sE6WNTuoUu4pOHtKQn0R6GPAFNJaOgaFa+LrR3emw1jRWA9ebVC8PZUS3Q2p881yFNrA==}
 
   '@turbo/darwin-64@2.11.13':
     resolution: {integrity: sha512-5IT29i4j55E5O66+la7L8Y46ut7dFaNZqrgUIYYNtcpMt9Ql7aYnSQb/6tZ+prE2AfX1RBCAtRJE41txS2rG3w==}
@@ -6440,6 +6446,8 @@ snapshots:
       seroval-plugins: 1.8.1(seroval@1.8.4)
 
   '@tanstack/store@0.11.3': {}
+
+  '@tauri-apps/api@2.13.0': {}
 
   '@turbo/darwin-64@2.11.13':
     optional: true

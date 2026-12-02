@@ -15,7 +15,11 @@ import { createAuthGuard } from '../middleware/authGuard.js'
 
 export function registerRoomRoutes(
   app: FastifyInstance,
-  opts: { repo: Repository; matchManager: MatchManager },
+  opts: {
+    repo: Repository
+    matchManager: MatchManager
+    notifyHostMatched?: (hostPublicId: string, roomCode: string, matchId: string) => void
+  },
 ) {
   const requireAuth = createAuthGuard(opts.repo)
 
@@ -35,7 +39,7 @@ export function registerRoomRoutes(
       allowSpectators: room.allowSpectators,
       hostColorPref: room.hostColorPref,
       hostDisplayName: host?.displayName ?? 'Player',
-      hostPlatform: 'web' as const,
+      hostPlatform: room.hostPlatform,
       matchId: room.matchPublicId,
       joinUrl: `/join/${room.roomCode}`,
     }
@@ -54,7 +58,7 @@ export function registerRoomRoutes(
         allowSpectators: r.allowSpectators,
         hostColorPref: r.hostColorPref,
         hostDisplayName: r.hostDisplayName,
-        hostPlatform: 'web' as const,
+        hostPlatform: r.hostPlatform,
         matchId: r.matchPublicId,
         joinUrl: `/join/${r.roomCode}`,
       })),
@@ -67,6 +71,14 @@ export function registerRoomRoutes(
       return reply.status(400).send({ code: ErrorCode.INVALID_ACTION, message: parsed.error.message })
     }
     const body = parsed.data
+    const dbUser = await opts.repo.getUserById(request.authDbUserId!)
+    if (body.rated && dbUser?.accountType === 'guest') {
+      return reply.status(403).send({ code: ErrorCode.FORBIDDEN, message: 'Upgrade your guest account to host rated rooms.' })
+    }
+    if (body.visibility === 'password' && (!body.password || body.password.trim().length < 3)) {
+      return reply.status(400).send({ code: ErrorCode.INVALID_ACTION, message: 'Password (min 3 characters) required for password rooms.' })
+    }
+
     let initialMs: number
     let incrementMs: number
     if (body.preset === 'custom') {
@@ -82,6 +94,7 @@ export function registerRoomRoutes(
 
     const room = await opts.repo.createRoom({
       hostUserId: request.authDbUserId!,
+      hostPlatform: body.platform ?? 'web',
       visibility: body.visibility,
       passwordHash,
       hostColorPref: body.hostColorPref,
@@ -105,6 +118,18 @@ export function registerRoomRoutes(
       return reply.status(404).send({ code: ErrorCode.ROOM_NOT_FOUND, message: 'Room not found' })
     }
     return summary
+  })
+
+  app.delete<{ Params: { code: string } }>('/api/v1/rooms/:code', { preHandler: requireAuth }, async (request, reply) => {
+    const normalized = normalizeRoomCode(request.params.code)
+    if (!normalized) {
+      return reply.status(404).send({ code: ErrorCode.ROOM_NOT_FOUND, message: 'Invalid room code' })
+    }
+    const cancelled = await opts.repo.cancelRoom(normalized, request.authDbUserId!)
+    if (!cancelled) {
+      return reply.status(409).send({ code: ErrorCode.ROOM_UNAVAILABLE, message: 'Room cannot be cancelled' })
+    }
+    return { ok: true }
   })
 
   app.post<{ Params: { code: string } }>('/api/v1/rooms/:code/join', { preHandler: requireAuth }, async (request, reply) => {
@@ -143,6 +168,16 @@ export function registerRoomRoutes(
     if (room.hostUserId === userId) {
       return reply.status(409).send({ code: ErrorCode.ROOM_UNAVAILABLE, message: 'Host cannot join their own room as opponent' })
     }
+    const joiner = await opts.repo.getUserById(userId)
+    if (room.isRated && joiner?.accountType === 'guest') {
+      return reply.status(403).send({ code: ErrorCode.FORBIDDEN, message: 'Upgrade your guest account to play rated matches.' })
+    }
+    if (await opts.repo.isBlockedEitherWay(room.hostUserId, userId)) {
+      return reply.status(403).send({ code: ErrorCode.BLOCKED, message: 'Cannot join due to user block settings' })
+    }
+    if (room.visibility === 'friends_only' && !(await opts.repo.areFriends(room.hostUserId, userId))) {
+      return reply.status(403).send({ code: ErrorCode.FORBIDDEN, message: 'This room is restricted to friends of the host' })
+    }
     if (room.visibility === 'password' && room.passwordHash) {
       if (!parsed.data.password || !verifyPassword(parsed.data.password, room.passwordHash)) {
         return reply.status(403).send({ code: ErrorCode.FORBIDDEN, message: 'Incorrect room password' })
@@ -156,6 +191,7 @@ export function registerRoomRoutes(
           ? false
           : Math.random() < 0.5
 
+    const guestPlatform = parsed.data.platform ?? 'web'
     const tc: TimeControl = {
       preset: 'custom',
       initialMs: room.timeControlBaseMs,
@@ -170,8 +206,8 @@ export function registerRoomRoutes(
       roomCode: room.roomCode,
       whiteUserId: hostWhite ? room.hostUserId : userId,
       blackUserId: hostWhite ? userId : room.hostUserId,
-      whitePlatform: 'web',
-      blackPlatform: 'web',
+      whitePlatform: hostWhite ? room.hostPlatform : guestPlatform,
+      blackPlatform: hostWhite ? guestPlatform : room.hostPlatform,
       rated: room.isRated,
       allowSpectators: room.allowSpectators,
       timeControl: tc,
@@ -180,6 +216,11 @@ export function registerRoomRoutes(
     const claimed = await opts.repo.markRoomMatched(room.id, userId, actor.dbMatchId, actor.matchId)
     if (!claimed) {
       return reply.status(409).send({ code: ErrorCode.ROOM_UNAVAILABLE, message: 'Room was already claimed' })
+    }
+
+    const hostUser = await opts.repo.getUserById(room.hostUserId)
+    if (hostUser) {
+      opts.notifyHostMatched?.(hostUser.publicId, room.roomCode, actor.matchId)
     }
 
     return {
