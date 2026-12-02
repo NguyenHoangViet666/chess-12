@@ -1,0 +1,32 @@
+{
+  "name": "@chess12/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./online": "./src/app/OnlineApp.tsx",
+    "./styles.css": "./src/styles/app.css"
+  },
+  "scripts": {
+    "dev": "vite --port 4180 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4180 --strictPort",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@chess12/engine": "workspace:*",
+    "@chess12/protocol": "workspace:*",
+    "@chess12/ui-core": "workspace:*",
+    "@chess12/ui-dom": "workspace:*",
+    "@tanstack/react-router": "^1.114.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.0"
+  }
+}

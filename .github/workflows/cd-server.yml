@@ -1,0 +1,30 @@
+name: CD Server & MySQL Migrations
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/server/**'
+      - 'packages/engine/**'
+      - 'packages/protocol/**'
+
+jobs:
+  migrate-and-build-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @chess12/engine build && pnpm --filter @chess12/protocol build && pnpm --filter @chess12/server build
+      - run: pnpm --filter @chess12/server test
+      - name: Run MySQL schema migration when secret configured
+        if: secrets.DATABASE_URL != ''
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: pnpm --filter @chess12/server db:migrate

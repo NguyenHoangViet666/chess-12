@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@10.34.9",
   "engines": {
     "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
   },
@@ -12,9 +13,17 @@
     "test": "vitest run",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
-    "selfplay": "node scripts/self-play.mjs"
+    "selfplay": "node scripts/self-play.mjs",
+    "ws:build": "turbo run build",
+    "ws:typecheck": "turbo run typecheck",
+    "ws:test": "turbo run test",
+    "dev:server": "pnpm --filter @chess12/server dev",
+    "dev:web": "pnpm --filter @chess12/web dev",
+    "dev:desktop": "pnpm --filter @chess12/desktop dev",
+    "dev:mobile": "pnpm --filter @chess12/mobile start"
   },
   "dependencies": {
+    "@chess12/engine": "workspace:*",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
@@ -22,6 +31,7 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
+    "turbo": "^2.5.0",
     "typescript": "7.0.2",
     "vite": "8.4.0",
     "vitest": "5.1.2"

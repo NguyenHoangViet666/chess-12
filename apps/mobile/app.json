@@ -1,0 +1,37 @@
+{
+  "expo": {
+    "name": "12x12 Tactical Chess",
+    "slug": "chess12-tactical",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "chess12",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.chess12.tactical",
+      "associatedDomains": ["applinks:chess12.example.com"],
+      "usesAppleSignIn": true
+    },
+    "android": {
+      "package": "com.chess12.tactical",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            { "scheme": "https", "host": "chess12.example.com", "pathPrefix": "/join/" },
+            { "scheme": "https", "host": "chess12.example.com", "pathPrefix": "/match/" }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-notifications",
+      "expo-apple-authentication"
+    ]
+  }
+}

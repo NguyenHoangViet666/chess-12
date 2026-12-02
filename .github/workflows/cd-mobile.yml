@@ -1,0 +1,30 @@
+name: CD Mobile (Expo EAS)
+
+on:
+  push:
+    tags:
+      - 'mobile-v*'
+  workflow_dispatch:
+
+jobs:
+  eas-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @chess12/mobile typecheck && pnpm --filter @chess12/mobile test
+      - name: Trigger EAS Production Build (iOS & Android)
+        if: env.EXPO_TOKEN != ''
+        working-directory: apps/mobile
+        run: eas build --platform all --profile production --non-interactive

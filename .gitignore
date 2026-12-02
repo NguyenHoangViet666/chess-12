@@ -1,7 +1,15 @@
 node_modules/
+**/node_modules/
 dist/
+**/dist/
 coverage/
+.turbo/
+.expo/
+apps/desktop/src-tauri/target/
 *.local
 *.tsbuildinfo
+.env
+.env.*
+!.env.example
 npm-debug.log*
 /selfplay-results/

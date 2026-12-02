@@ -1,0 +1,10 @@
+{
+  "name": "12x12 Tactical Chess",
+  "short_name": "Chess12",
+  "description": "Cross-platform 12x12 Tactical Chess with Dragon Fire, Shielder, and Necromancer.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f1115",
+  "theme_color": "#0f1115",
+  "icons": []
+}

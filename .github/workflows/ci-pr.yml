@@ -1,0 +1,45 @@
+name: CI Pull Request Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main, nhap-ui-2]
+
+jobs:
+  protect-bot-guardrail:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Ensure offline chess bot and self-play harness are untouched
+        run: |
+          CHANGED=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.sha }}" -- src/bot/ src/selfPlay/ scripts/self-play.mjs src/tests/)
+          if [ -n "$CHANGED" ]; then
+            echo "::error::Protected offline bot/test files were modified:"
+            echo "$CHANGED"
+            exit 1
+          fi
+
+  verify-monorepo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm turbo run build typecheck test
+      - run: npm run typecheck && npm test && npm run build
+      - run: npm run selfplay -- --games 1 --max-plies 8 --nodes 50 --quiet
+      - name: Verify web online entry bundle excludes bot code
+        run: |
+          if grep -Eq "bot\.worker|FastBoard|searchBestMove" apps/web/dist/assets/index-*.js; then
+            echo "::error::Bot engine symbols leaked into web main bundle!"
+            exit 1
+          fi

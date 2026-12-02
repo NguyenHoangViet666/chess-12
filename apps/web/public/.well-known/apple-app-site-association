@@ -1,0 +1,10 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["TEAMID.com.chess12.tactical"],
+        "components": [{ "/": "/join/*" }, { "/": "/match/*" }]
+      }
+    ]
+  }
+}
